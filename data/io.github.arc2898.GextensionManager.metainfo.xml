@@ -34,8 +34,8 @@
   <url type="bugtracker">https://github.com/arc2898/gextension-manager/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-12-01">
-      <description><p>Initial application skeleton with theme-aware user interface.</p></description>
+    <release version="0.1.1" date="2026-11-29">
+      <description><p>Adds GTK theme support, fuzzy search, top repositories, expandable descriptions, live Shell sync, and the fixes reported by users.</p></description>
     </release>
   </releases>
 </component>

@@ -1,5 +1,5 @@
 Name:           gextension-manager
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Discover, audit, and manage GNOME Shell extensions
 
@@ -51,5 +51,5 @@ appstreamcli validate --strict %{buildroot}%{_datadir}/metainfo/io.github.arc289
 %{_datadir}/icons/hicolor/scalable/apps/io.github.arc2898.GextensionManager.svg
 
 %changelog
-* Tue Dec 01 2026 arc2898 <arc2898@users.noreply.github.com> - 0.1.0-1
-- Initial package
+* Sun Nov 29 2026 arc2898 <arc2898@users.noreply.github.com> - 0.1.1-1
+- User-reported fixes: GTK theme, fuzzy search, top repositories, live sync
