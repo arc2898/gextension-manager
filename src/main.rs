@@ -9,12 +9,15 @@ mod audit;
 mod compat;
 mod dev;
 mod ego;
+mod fuzzy;
 mod journal;
 mod maintenance;
 mod rollback;
 mod shell;
+mod theme;
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -37,11 +40,12 @@ fn build_ui(app: &adw::Application) {
     let toasts = adw::ToastOverlay::new();
     let journal = Rc::new(RefCell::new(Journal::load().unwrap_or_default()));
     let auto_update = Rc::new(Cell::new(true));
+    let translucent = Rc::new(Cell::new(false));
     let shell = ShellClient::connect().ok().map(Rc::new);
     let shell_version = shell
         .as_ref()
         .and_then(|client| client.shell_version().ok())
-        .unwrap_or_else(|| "your Shell".to_string());
+        .unwrap_or_default();
 
     if let Some(client) = &shell {
         recover_pending(&journal, client, &toasts);
@@ -55,17 +59,77 @@ fn build_ui(app: &adw::Application) {
     let installed_scroll = gtk4::ScrolledWindow::new();
     installed_scroll.set_child(Some(&installed_page));
     installed_scroll.set_vexpand(true);
+    installed_scroll.set_min_content_height(360);
 
     let installed_rows = Rc::new(RefCell::new(Vec::new()));
+    let installed_switches = Rc::new(RefCell::new(HashMap::new()));
+    let syncing = Rc::new(Cell::new(false));
     let refresh_list: Rc<dyn Fn()> = Rc::new({
         let group = installed_group.clone();
         let toasts = toasts.clone();
         let rows = installed_rows.clone();
         let journal = journal.clone();
         let shell = shell.clone();
-        move || load_installed(&group, &toasts, &rows, &journal, shell.clone())
+        let switches = installed_switches.clone();
+        let syncing = syncing.clone();
+        move || {
+            load_installed(
+                &group,
+                &toasts,
+                &rows,
+                &journal,
+                shell.clone(),
+                &switches,
+                &syncing,
+            )
+        }
     });
     refresh_list();
+
+    // Keep the Installed view in sync with changes made in GNOME Shell itself
+    // (toggles from the Shell overview, other tools, or another instance).
+    let sync_shell = shell.clone();
+    let sync_switches = installed_switches.clone();
+    let syncing_flag = syncing.clone();
+    let sync_refresh = refresh_list.clone();
+    glib::timeout_add_seconds_local(2, move || {
+        let Some(client) = &sync_shell else {
+            return glib::ControlFlow::Continue;
+        };
+        let Ok(extensions) = client.list() else {
+            return glib::ControlFlow::Continue;
+        };
+        let current: HashSet<String> = extensions.iter().map(|item| item.uuid.clone()).collect();
+        let known: HashSet<String> = sync_switches.borrow().keys().cloned().collect();
+        if current != known {
+            sync_refresh();
+            return glib::ControlFlow::Continue;
+        }
+        syncing_flag.set(true);
+        for extension in extensions {
+            if let Some(row) = sync_switches.borrow().get(&extension.uuid) {
+                let active = extension.state == ExtensionState::Active;
+                if row.is_active() != active {
+                    row.set_active(active);
+                }
+                let mut subtitle = format!("{} · {}", extension.uuid, extension.state.label());
+                if let Some(version) = extension.version {
+                    subtitle.push_str(&format!(" · v{version}"));
+                }
+                if extension.is_system {
+                    subtitle.push_str(" · system extension");
+                }
+                if extension.state == ExtensionState::Error
+                    && let Some(error) = &extension.error
+                {
+                    subtitle.push_str(&format!(" — {error}"));
+                }
+                row.set_subtitle(&subtitle);
+            }
+        }
+        syncing_flag.set(false);
+        glib::ControlFlow::Continue
+    });
 
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
@@ -87,6 +151,14 @@ fn build_ui(app: &adw::Application) {
     menu.append_item(&gio::MenuItem::new(
         Some("Automatic Updates"),
         Some("app.auto-updates"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
+        Some("Use GTK Theme"),
+        Some("app.use-gtk-theme"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
+        Some("Translucent Window"),
+        Some("app.translucent"),
     ));
     menu.append_item(&gio::MenuItem::new(
         Some("Follow System Theme"),
@@ -114,8 +186,10 @@ fn build_ui(app: &adw::Application) {
     view_stack.add_titled(&installed_scroll, Some("installed"), "Installed");
     view_stack.add_titled(&discover, Some("discover"), "Discover");
     view_stack.add_titled(&developer, Some("developer"), "Developer");
-    if std::env::var("GEXTENSION_MANAGER_TAB").as_deref() == Ok("developer") {
-        view_stack.set_visible_child(&developer);
+    match std::env::var("GEXTENSION_MANAGER_TAB").as_deref() {
+        Ok("developer") => view_stack.set_visible_child(&developer),
+        Ok("discover") => view_stack.set_visible_child(&discover),
+        _ => {}
     }
 
     let switcher = adw::ViewSwitcher::builder()
@@ -139,8 +213,15 @@ fn build_ui(app: &adw::Application) {
         .default_height(680)
         .content(&toolbar)
         .build();
+    window.set_size_request(900, 640);
 
-    add_theme_actions(app);
+    theme::apply_user_theme();
+    if std::env::var("GEXTENSION_MANAGER_TRANSLUCENT").as_deref() == Ok("1") {
+        translucent.set(true);
+        theme::set_translucent(&window, true);
+    }
+
+    add_theme_actions(app, &window, &toasts, &translucent);
     add_update_actions(
         app,
         &shell,
@@ -201,8 +282,11 @@ fn load_installed(
     rows: &RefCell<Vec<gtk4::Widget>>,
     journal: &Rc<RefCell<Journal>>,
     shell: Option<Rc<ShellClient>>,
+    switches: &Rc<RefCell<HashMap<String, adw::SwitchRow>>>,
+    syncing: &Rc<Cell<bool>>,
 ) {
     clear_rows(group, rows);
+    switches.borrow_mut().clear();
 
     let Some(client) = shell else {
         add_row(
@@ -272,7 +356,14 @@ fn load_installed(
         let switch_uuid = extension.uuid.clone();
         let switch_toasts = toasts.clone();
         let switch_journal = journal.clone();
+        let switch_syncing = syncing.clone();
+        switches
+            .borrow_mut()
+            .insert(extension.uuid.clone(), row.clone());
         row.connect_active_notify(move |row| {
+            if switch_syncing.get() {
+                return;
+            }
             let enabled = row.is_active();
             if enabled {
                 begin_change(
@@ -371,6 +462,8 @@ fn load_installed(
             let remove_toasts = toasts.clone();
             let remove_rows = rows.clone();
             let remove_journal = journal.clone();
+            let remove_switches = switches.clone();
+            let remove_syncing = syncing.clone();
             remove.connect_clicked(move |_| {
                 let dialog = adw::MessageDialog::builder()
                     .heading("Uninstall extension?")
@@ -385,6 +478,8 @@ fn load_installed(
                 let dialog_toasts = remove_toasts.clone();
                 let dialog_rows = remove_rows.clone();
                 let dialog_journal = remove_journal.clone();
+                let dialog_switches = remove_switches.clone();
+                let dialog_syncing = remove_syncing.clone();
                 let dialog_client_for_reload = dialog_client.clone();
                 dialog.connect_response(None, move |_, response| {
                     if response == "remove" {
@@ -398,6 +493,8 @@ fn load_installed(
                                     &dialog_rows,
                                     &dialog_journal,
                                     Some(dialog_client_for_reload.clone()),
+                                    &dialog_switches,
+                                    &dialog_syncing,
                                 );
                             }
                             Ok(false) => dialog_toasts.add_toast(adw::Toast::new(
@@ -413,6 +510,41 @@ fn load_installed(
         }
 
         add_row(group, rows, &row);
+
+        if !extension.description.is_empty() || !extension.path.is_empty() {
+            let details = adw::ExpanderRow::builder()
+                .title("Details")
+                .subtitle(&extension.uuid)
+                .build();
+            if !extension.description.is_empty() {
+                let label = gtk4::Label::builder()
+                    .label(&extension.description)
+                    .wrap(true)
+                    .xalign(0.0)
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .hexpand(true)
+                    .build();
+                let details_row = adw::ActionRow::new();
+                details_row.add_suffix(&label);
+                details.add_row(&details_row);
+            }
+            if !extension.path.is_empty() {
+                let label = gtk4::Label::builder()
+                    .label(&extension.path)
+                    .selectable(true)
+                    .wrap(true)
+                    .xalign(0.0)
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .hexpand(true)
+                    .build();
+                let details_row = adw::ActionRow::builder().title("Installed at").build();
+                details_row.add_suffix(&label);
+                details.add_row(&details_row);
+            }
+            add_row(group, rows, &details);
+        }
     }
 }
 
@@ -677,6 +809,10 @@ fn build_discover_page(
     container.append(&controls);
     container.append(&scroll);
 
+    if let Ok(query) = std::env::var("GEXTENSION_MANAGER_QUERY") {
+        search.set_text(&query);
+    }
+
     let result_rows = Rc::new(RefCell::new(Vec::new()));
     let run_search: Rc<dyn Fn()> = Rc::new({
         let search = search.clone();
@@ -690,22 +826,36 @@ fn build_discover_page(
         move || {
             clear_rows(&results, &rows);
             let query = search.text().to_string();
-            if query.trim().is_empty() {
-                add_row(
-                    &results,
-                    &rows,
-                    &adw::ActionRow::builder()
-                        .title("Type a name to search extensions.gnome.org")
-                        .build(),
-                );
-                return;
-            }
-
-            let extensions = match ego.search(&query, &shell_version) {
-                Ok(extensions) => extensions,
-                Err(err) => {
-                    toasts.add_toast(adw::Toast::new(&err.to_string()));
-                    return;
+            let extensions: Vec<ego::RemoteExtension> = if query.trim().is_empty() {
+                results.set_title("Top repositories by downloads");
+                match ego.top(&shell_version, 12) {
+                    Ok(extensions) => extensions,
+                    Err(err) => {
+                        eprintln!("top extensions request failed: {err}");
+                        toasts.add_toast(adw::Toast::new(&err.to_string()));
+                        return;
+                    }
+                }
+            } else {
+                results.set_title("Search results");
+                let mut found = match ego.search(&query, &shell_version) {
+                    Ok(extensions) => extensions,
+                    Err(err) => {
+                        eprintln!("search request failed: {err}");
+                        toasts.add_toast(adw::Toast::new(&err.to_string()));
+                        return;
+                    }
+                };
+                fuzzy::sort_by_score(&query, &mut found, |extension| &extension.name);
+                if found.is_empty() {
+                    // The remote site has no useful match; try a local fuzzy
+                    // match over the most popular extensions so typos still
+                    // return similar suggestions.
+                    let mut candidates = ego.top(&shell_version, 60).unwrap_or_default();
+                    fuzzy::sort_by_score(&query, &mut candidates, |extension| &extension.name);
+                    candidates.into_iter().take(12).collect()
+                } else {
+                    found
                 }
             };
             if extensions.is_empty() {
@@ -725,10 +875,23 @@ fn build_discover_page(
                     "by {} · {} downloads",
                     extension.creator, extension.downloads
                 );
-                let row = adw::ActionRow::builder()
+                let row = adw::ExpanderRow::builder()
                     .title(&extension.name)
                     .subtitle(&subtitle)
                     .build();
+                if !extension.description.is_empty() {
+                    let description = gtk4::Label::builder()
+                        .label(&extension.description)
+                        .wrap(true)
+                        .xalign(0.0)
+                        .margin_top(6)
+                        .margin_bottom(6)
+                        .hexpand(true)
+                        .build();
+                    let description_row = adw::ActionRow::new();
+                    description_row.add_suffix(&description);
+                    row.add_row(&description_row);
+                }
                 let badge = gtk4::Label::new(Some(match compatibility {
                     compat::Compatibility::Exact => "Compatible",
                     compat::Compatibility::SameSeries => "Same series",
@@ -1091,8 +1254,26 @@ fn placeholder_page(icon: &str, title: &str, description: &str) -> adw::StatusPa
 
 /// libadwaita follows the user's GTK theme by default; these actions let the
 /// user override it without the app hardcoding any colours of its own.
-fn add_theme_actions(app: &adw::Application) {
+fn add_theme_actions(
+    app: &adw::Application,
+    window: &adw::ApplicationWindow,
+    toasts: &adw::ToastOverlay,
+    translucent: &Rc<Cell<bool>>,
+) {
+    let gtk_theme_toasts = toasts.clone();
+    let theme_window = window.clone();
+    let transparency_flag = translucent.clone();
     app.add_action_entries([
+        gio::ActionEntry::builder("use-gtk-theme")
+            .activate(move |_, _, _| match theme::apply_user_theme() {
+                Some(name) => {
+                    gtk_theme_toasts.add_toast(adw::Toast::new(&format!("Using GTK theme: {name}")))
+                }
+                None => gtk_theme_toasts.add_toast(adw::Toast::new(
+                    "No GTK 4 theme stylesheet found for the current theme",
+                )),
+            })
+            .build(),
         gio::ActionEntry::builder("theme-system")
             .activate(|_, _, _| {
                 adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default)
@@ -1109,6 +1290,16 @@ fn add_theme_actions(app: &adw::Application) {
             })
             .build(),
     ]);
+
+    let action = gio::SimpleAction::new_stateful("translucent", None, &false.to_variant());
+    let flag = transparency_flag.clone();
+    action.connect_activate(move |action, _| {
+        let next = !flag.get();
+        flag.set(next);
+        theme::set_translucent(&theme_window, next);
+        action.set_state(&next.to_variant());
+    });
+    app.add_action(&action);
 }
 
 #[cfg(test)]

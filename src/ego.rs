@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use reqwest::blocking::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 const API: &str = "https://extensions.gnome.org";
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -27,24 +27,34 @@ pub struct VersionInfo {
 }
 
 #[allow(dead_code)]
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+// Icon, screenshot and pk are used by the upcoming details panel.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct RemoteExtension {
     pub uuid: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub creator: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     pub pk: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub downloads: u64,
     #[serde(default)]
     pub version: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub icon: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub screenshot: String,
     #[serde(default)]
     pub shell_version_map: HashMap<String, VersionInfo>,
@@ -108,7 +118,9 @@ impl EgoClient {
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("search", query);
-            pairs.append_pair("shell_version", shell_version);
+            if !shell_version.is_empty() {
+                pairs.append_pair("shell_version", shell_version);
+            }
             pairs.append_pair("page", "1");
         }
 
@@ -139,6 +151,31 @@ impl EgoClient {
         Ok(response.extensions)
     }
 
+    /// Fetch the most popular extensions for the running Shell version.
+    /// Used as the "top repositories" list before the user searches.
+    pub fn top(&self, shell_version: &str, limit: usize) -> Result<Vec<RemoteExtension>> {
+        let mut url = reqwest::Url::parse(&format!("{API}/extension-query/"))
+            .context("invalid extensions.gnome.org URL")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            if !shell_version.is_empty() {
+                pairs.append_pair("shell_version", shell_version);
+            }
+            pairs.append_pair("sort", "downloads");
+            pairs.append_pair("page", "1");
+        }
+        let response: QueryResponse = self
+            .http
+            .get(url)
+            .send()
+            .context("top extensions request failed")?
+            .error_for_status()
+            .context("top extensions request was rejected")?
+            .json()
+            .context("cannot parse top extensions")?;
+        Ok(response.extensions.into_iter().take(limit).collect())
+    }
+
     /// Look up one extension by UUID for update checks.
     pub fn info(&self, uuid: &str, shell_version: &str) -> Result<RemoteExtension> {
         let mut url = reqwest::Url::parse(&format!("{API}/extension-info/"))
@@ -146,7 +183,9 @@ impl EgoClient {
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("uuid", uuid);
-            pairs.append_pair("shell_version", shell_version);
+            if !shell_version.is_empty() {
+                pairs.append_pair("shell_version", shell_version);
+            }
         }
         self.http
             .get(url)
@@ -276,6 +315,19 @@ mod tests {
             Some(("arc2898".to_string(), "netmeter".to_string()))
         );
         assert_eq!(github_repo("https://gitlab.com/foo/bar"), None);
+    }
+
+    #[test]
+    #[ignore = "requires network access to extensions.gnome.org"]
+    fn live_top() {
+        let client = EgoClient::new().unwrap();
+        let results = client.top("51", 12).unwrap();
+        println!(
+            "top returned {} results; first = {:?}",
+            results.len(),
+            results.first().map(|r| &r.name)
+        );
+        assert!(!results.is_empty());
     }
 
     #[test]

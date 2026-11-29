@@ -22,18 +22,19 @@ extension installers.
 
 | Feature | Status |
 | --- | --- |
-| GTK 4 / libadwaita UI following the system theme | Implemented (skeleton) |
-| Installed view with live extension state | Implemented |
-| Discover view: EGO search, compatibility badges, install button, cached results | Implemented |
+| GTK 4 / libadwaita UI following system light/dark theme | Implemented |
+| Optional GTK theme CSS loading + translucent window | Implemented (menu actions, `GTK_THEME` aware) |
+| Fixed minimum window size, expandable wrapped descriptions | Implemented |
+| Installed view with 2-second live sync from GNOME Shell | Implemented |
+| Discover view: EGO search, top repositories, fuzzy typo matching, compatibility badges, cached results | Implemented |
 | Developer view: scaffold, validate, pack, install locally, check errors | Implemented |
 | Toggle, uninstall, preferences via GNOME Shell D-Bus | Implemented |
 | Reveal install folder via desktop portal | Implemented |
-| Compatibility check before installation | Logic implemented, UI pending |
+| Compatibility check before installation | Implemented |
 | Pre-install static audit report (zip-slip, metadata, code patterns) | Implemented |
 | Automatic rollback on extension failure | Implemented (journal, 90 s watchdog, startup recovery) |
 | Reliable background updates | Implemented (periodic check, opt-in auto-update via GNOME Shell) |
 | Abandonment / maintenance warnings (GitHub activity heuristic) | Implemented |
-| Developer scaffolding, packing, reloading | Planned |
 | Handle system extensions (read-only + package-manager guidance + path reveal) | Implemented |
 
 ## Building from source

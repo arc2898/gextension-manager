@@ -8,7 +8,7 @@ repository = "https://github.com/arc2898/gextension-manager"
 authors = ["arc2898"]
 
 [dependencies]
-gtk4 = "0.11"
+gtk4 = { version = "0.11", features = ["v4_12"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_4"] }
 glib = "0.22"
 zbus = "6"

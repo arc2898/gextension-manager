@@ -23,6 +23,8 @@ gextension_manager = custom_target(
     'src/journal.rs',
     'src/rollback.rs',
     'src/dev.rs',
+    'src/fuzzy.rs',
+    'src/theme.rs',
   ),
   output: 'gextension-manager',
   command: [
