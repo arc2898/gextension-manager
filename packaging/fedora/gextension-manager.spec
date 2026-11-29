@@ -44,7 +44,7 @@ appstreamcli validate --strict %{buildroot}%{_datadir}/metainfo/io.github.arc289
 
 %files
 %license LICENSE
-%doc README.md docs/PLAN.md
+%doc README.md
 %{_bindir}/gextension-manager
 %{_datadir}/applications/io.github.arc2898.GextensionManager.desktop
 %{_datadir}/metainfo/io.github.arc2898.GextensionManager.metainfo.xml
