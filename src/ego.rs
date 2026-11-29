@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use chrono::Utc;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 
@@ -136,11 +137,60 @@ impl EgoClient {
         Ok(response.extensions)
     }
 
+    /// Download an extension bundle into memory for auditing.
+    pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
+        Ok(self
+            .http
+            .get(url)
+            .send()
+            .with_context(|| format!("download of {url} failed"))?
+            .error_for_status()
+            .with_context(|| format!("download of {url} was rejected"))?
+            .bytes()
+            .context("cannot read downloaded bundle")?
+            .to_vec())
+    }
+
+    /// Days since the upstream GitHub repository was last pushed, when the
+    /// extension declares a GitHub source URL. Returns None otherwise.
+    pub fn last_activity_days(&self, url: &str) -> Option<i64> {
+        let (owner, repo) = github_repo(url)?;
+        let endpoint = format!("https://api.github.com/repos/{owner}/{repo}");
+        let value: serde_json::Value = self
+            .http
+            .get(endpoint)
+            .send()
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .ok()?;
+        let pushed_at = value.get("pushed_at")?.as_str()?;
+        let last_push = chrono::DateTime::parse_from_rfc3339(pushed_at).ok()?;
+        Some(Utc::now().signed_duration_since(last_push).num_days())
+    }
+
     /// Deterministic download URL for a published extension version.
     #[allow(dead_code)] // consumed by the audit/rollback milestone
     pub fn download_url(uuid: &str, version_tag: u64) -> String {
         format!("{API}/download-extension/{uuid}.shell-extension.zip?version_tag={version_tag}")
     }
+}
+
+/// Extract `owner/repo` from a GitHub URL, tolerating a trailing slash or
+/// `.git` suffix. Returns None for non-GitHub hosts or malformed URLs.
+fn github_repo(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let rest = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.to_string();
+    let repo = parts.next()?.to_string();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner, repo))
 }
 
 #[cfg(test)]
@@ -191,6 +241,19 @@ mod tests {
     #[test]
     fn unsupported_shell_has_no_version_tag() {
         assert_eq!(remote().version_tag_for("45"), None);
+    }
+
+    #[test]
+    fn github_repo_parsing() {
+        assert_eq!(
+            github_repo("https://github.com/arc2898/netmeter"),
+            Some(("arc2898".to_string(), "netmeter".to_string()))
+        );
+        assert_eq!(
+            github_repo("https://github.com/arc2898/netmeter.git/"),
+            Some(("arc2898".to_string(), "netmeter".to_string()))
+        );
+        assert_eq!(github_repo("https://gitlab.com/foo/bar"), None);
     }
 
     #[test]

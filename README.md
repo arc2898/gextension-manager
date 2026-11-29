@@ -29,10 +29,10 @@ extension installers.
 | Toggle, uninstall, preferences via GNOME Shell D-Bus | Implemented |
 | Reveal install folder via desktop portal | Implemented |
 | Compatibility check before installation | Logic implemented, UI pending |
-| Pre-install static audit report | Planned |
+| Pre-install static audit report (zip-slip, metadata, code patterns) | Implemented |
 | Automatic rollback on extension failure | Planned |
 | Reliable background updates | Planned |
-| Abandonment / maintenance warnings | Planned |
+| Abandonment / maintenance warnings (GitHub activity heuristic) | Implemented |
 | Developer scaffolding, packing, reloading | Planned |
 | Handle system extensions (read-only + guidance) | Planned |
 
@@ -53,4 +53,5 @@ meson compile -C build
 meson install -C build
 ```
 
-See [docs/PLAN.md](docs/PLAN.md) for the implementation plan.
+The `main` branch is source-only: no binaries, build outputs, or generated
+package repositories are committed.

@@ -5,10 +5,13 @@
 // Compatibility logic is exercised by unit tests and wired into the install
 // flow in the next milestone.
 #[allow(dead_code)]
+mod audit;
 mod compat;
 mod ego;
+mod maintenance;
 mod shell;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -37,10 +40,12 @@ fn build_ui(app: &adw::Application) {
     installed_scroll.set_child(Some(&installed_page));
     installed_scroll.set_vexpand(true);
 
+    let installed_rows = Rc::new(RefCell::new(Vec::new()));
     let refresh_list: Rc<dyn Fn()> = Rc::new({
         let group = installed_group.clone();
         let toasts = toasts.clone();
-        move || load_installed(&group, &toasts)
+        let rows = installed_rows.clone();
+        move || load_installed(&group, &toasts, &rows)
     });
     refresh_list();
 
@@ -117,13 +122,32 @@ fn build_ui(app: &adw::Application) {
     window.present();
 }
 
+/// Remove only rows we added ourselves — `AdwPreferencesGroup` has internal
+/// children that must not be removed directly.
+fn clear_rows(group: &adw::PreferencesGroup, rows: &RefCell<Vec<gtk4::Widget>>) {
+    for row in rows.borrow_mut().drain(..) {
+        group.remove(&row);
+    }
+}
+
+fn add_row(
+    group: &adw::PreferencesGroup,
+    rows: &RefCell<Vec<gtk4::Widget>>,
+    widget: &impl IsA<gtk4::Widget>,
+) {
+    group.add(widget);
+    rows.borrow_mut().push(widget.clone().upcast());
+}
+
 /// Populate the Installed view from GNOME Shell's D-Bus API. When the Shell is
 /// not running (for example inside a build container), show a clear message
 /// instead of an empty, misleading list.
-fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
-    while let Some(child) = group.first_child() {
-        group.remove(&child);
-    }
+fn load_installed(
+    group: &adw::PreferencesGroup,
+    toasts: &adw::ToastOverlay,
+    rows: &RefCell<Vec<gtk4::Widget>>,
+) {
+    clear_rows(group, rows);
 
     let client = match ShellClient::connect() {
         Ok(client) => client,
@@ -133,7 +157,7 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
                 .title("GNOME Shell is not reachable")
                 .description(format!("{err}"))
                 .build();
-            group.add(&page);
+            add_row(group, rows, &page);
             return;
         }
     };
@@ -141,15 +165,23 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
     let extensions = match client.list() {
         Ok(extensions) => extensions,
         Err(err) => {
-            toasts.add_toast(adw::Toast::new(&format!(
-                "Could not list extensions: {err}"
-            )));
+            add_row(
+                group,
+                rows,
+                &adw::StatusPage::builder()
+                    .icon_name("dialog-warning-symbolic")
+                    .title("GNOME Shell is not responding")
+                    .description(format!("{err}"))
+                    .build(),
+            );
             return;
         }
     };
 
     if extensions.is_empty() {
-        group.add(
+        add_row(
+            group,
+            rows,
             &adw::ActionRow::builder()
                 .title("No extensions installed")
                 .build(),
@@ -230,6 +262,7 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
             let remove_uuid = extension.uuid.clone();
             let remove_group = group.clone();
             let remove_toasts = toasts.clone();
+            let remove_rows = rows.clone();
             remove.connect_clicked(move |_| {
                 let dialog = adw::MessageDialog::builder()
                     .heading("Uninstall extension?")
@@ -242,12 +275,13 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
                 let dialog_uuid = remove_uuid.clone();
                 let dialog_group = remove_group.clone();
                 let dialog_toasts = remove_toasts.clone();
+                let dialog_rows = remove_rows.clone();
                 dialog.connect_response(None, move |_, response| {
                     if response == "remove" {
                         match dialog_client.uninstall(&dialog_uuid) {
                             Ok(true) => {
                                 dialog_toasts.add_toast(adw::Toast::new("Extension uninstalled"));
-                                load_installed(&dialog_group, &dialog_toasts);
+                                load_installed(&dialog_group, &dialog_toasts, &dialog_rows);
                             }
                             Ok(false) => dialog_toasts.add_toast(adw::Toast::new(
                                 "GNOME Shell refused to uninstall this extension",
@@ -261,7 +295,7 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
             row.add_suffix(&remove);
         }
 
-        group.add(&row);
+        add_row(group, rows, &row);
     }
 }
 
@@ -306,20 +340,22 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
     container.append(&controls);
     container.append(&scroll);
 
+    let result_rows = Rc::new(RefCell::new(Vec::new()));
     let run_search: Rc<dyn Fn()> = Rc::new({
         let search = search.clone();
         let results = results.clone();
         let ego = ego.clone();
         let shell = shell.clone();
         let toasts = toasts.clone();
+        let rows = result_rows.clone();
         let shell_version = shell_version.to_string();
         move || {
-            while let Some(child) = results.first_child() {
-                results.remove(&child);
-            }
+            clear_rows(&results, &rows);
             let query = search.text().to_string();
             if query.trim().is_empty() {
-                results.add(
+                add_row(
+                    &results,
+                    &rows,
                     &adw::ActionRow::builder()
                         .title("Type a name to search extensions.gnome.org")
                         .build(),
@@ -335,7 +371,9 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
                 }
             };
             if extensions.is_empty() {
-                results.add(
+                add_row(
+                    &results,
+                    &rows,
                     &adw::ActionRow::builder()
                         .title("No extensions found")
                         .build(),
@@ -366,17 +404,98 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
                     let install = gtk4::Button::with_label("Install");
                     let install_client = client.clone();
                     let install_uuid = extension.uuid.clone();
+                    let install_extension = extension.clone();
                     let install_toasts = toasts.clone();
+                    let install_ego = ego.clone();
+                    let install_version = shell_version.clone();
+                    let install_source = extension.url.clone();
                     install.connect_clicked(move |_| {
-                        match install_client.install_remote(&install_uuid) {
-                            Ok(_) => install_toasts
-                                .add_toast(adw::Toast::new(&format!("Installed {}", install_uuid))),
-                            Err(err) => install_toasts.add_toast(adw::Toast::new(&err.to_string())),
+                        let Some(tag) = install_extension.version_tag_for(&install_version) else {
+                            install_toasts.add_toast(adw::Toast::new(
+                                "No published version matches this Shell",
+                            ));
+                            return;
+                        };
+                        let url = EgoClient::download_url(&install_uuid, tag);
+                        let bundle = match install_ego.fetch(&url) {
+                            Ok(bundle) => bundle,
+                            Err(err) => {
+                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
+                                return;
+                            }
+                        };
+                        let report = match audit::audit(&bundle, &install_version) {
+                            Ok(report) => report,
+                            Err(err) => {
+                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
+                                return;
+                            }
+                        };
+
+                        let status = maintenance::Maintenance::from_days(
+                            install_ego.last_activity_days(&install_source),
+                        );
+                        let mut body = report.summary();
+                        for finding in report.findings.iter().take(6) {
+                            body.push_str(&format!(
+                                "\n[{}] {}",
+                                finding.severity.label(),
+                                finding.message
+                            ));
                         }
+                        match status.warning() {
+                            Some(warning) => {
+                                body.push_str(&format!("\n[{}] {}", status.label(), warning))
+                            }
+                            None => body.push_str("\n[Maintained] No maintenance warnings."),
+                        }
+                        if report.has_critical() {
+                            body.push_str(
+                                "\n\nCritical issues found - installation is not recommended.",
+                            );
+                        }
+
+                        let dialog = adw::MessageDialog::builder()
+                            .heading("Audit before installing")
+                            .body(&body)
+                            .build();
+                        dialog.add_response("cancel", "Cancel");
+                        dialog.add_response(
+                            "install",
+                            if report.has_critical() {
+                                "Install anyway"
+                            } else {
+                                "Install"
+                            },
+                        );
+                        if report.has_critical() {
+                            dialog.set_response_appearance(
+                                "install",
+                                adw::ResponseAppearance::Destructive,
+                            );
+                        }
+                        let dialog_client = install_client.clone();
+                        let dialog_uuid = install_uuid.clone();
+                        let dialog_toasts = install_toasts.clone();
+                        dialog.connect_response(None, move |_, response| {
+                            if response != "install" {
+                                return;
+                            }
+                            match dialog_client.install_remote(&dialog_uuid) {
+                                Ok(_) => dialog_toasts.add_toast(adw::Toast::new(&format!(
+                                    "Installed {}",
+                                    dialog_uuid
+                                ))),
+                                Err(err) => {
+                                    dialog_toasts.add_toast(adw::Toast::new(&err.to_string()))
+                                }
+                            }
+                        });
+                        dialog.present();
                     });
                     row.add_suffix(&install);
                 }
-                results.add(&row);
+                add_row(&results, &rows, &row);
             }
         }
     });
