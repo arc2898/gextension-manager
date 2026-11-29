@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gextension Manager
+GenericName=GNOME Extension Manager
+Comment=Discover, audit, and manage GNOME Shell extensions
+Exec=gextension-manager
+Icon=io.github.arc2898.GextensionManager
+Terminal=false
+Categories=GTK;System;
+StartupNotify=true

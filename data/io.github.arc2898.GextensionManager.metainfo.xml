@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.arc2898.GextensionManager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Gextension Manager</name>
+  <summary>Discover, audit, and manage GNOME Shell extensions</summary>
+  <description>
+    <p>
+      Gextension Manager is a native GTK application for browsing, installing, and
+      managing GNOME Shell extensions. It checks compatibility with your
+      running Shell version, presents a plain-language audit report before
+      installation, warns about poorly maintained extensions, and can roll
+      back a change that breaks the Shell.
+    </p>
+    <p>
+      A developer mode makes it easy to scaffold, pack, reload, and debug
+      extensions, while installed extensions can be inspected and their
+      on-disk paths revealed.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.arc2898.GextensionManager.desktop</launchable>
+  <provides>
+    <binary>gextension-manager</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>Utility</category>
+  </categories>
+  <developer id="io.github.arc2898">
+    <name>arc2898</name>
+  </developer>
+  <url type="homepage">https://github.com/arc2898/gextension-manager</url>
+  <url type="bugtracker">https://github.com/arc2898/gextension-manager/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-01">
+      <description><p>Initial application skeleton with theme-aware user interface.</p></description>
+    </release>
+  </releases>
+</component>
