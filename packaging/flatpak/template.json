@@ -13,13 +13,19 @@
     "--talk-name=org.gnome.Shell.Extensions",
     "--filesystem=~/.local/share/gnome-shell/extensions"
   ],
-  "cleanup": ["/include", "/lib/pkgconfig", "/share/pkgconfig", "*.a", "*.la"],
+  "cleanup": [
+    "/include",
+    "/lib/pkgconfig",
+    "/share/pkgconfig",
+    "*.a",
+    "*.la"
+  ],
   "modules": [
     {
       "name": "gextension-manager",
       "buildsystem": "simple",
       "build-commands": [
-        "CARGO_HOME=$PWD/cargo cargo build --release --offline",
+        "PATH=/usr/lib/sdk/rust-stable/bin:$PATH CARGO_HOME=$PWD/cargo cargo build --release --offline",
         "install -Dm755 target/release/gextension-manager /app/bin/gextension-manager",
         "install -Dm644 data/io.github.arc2898.GextensionManager.desktop /app/share/applications/io.github.arc2898.GextensionManager.desktop",
         "install -Dm644 data/io.github.arc2898.GextensionManager.metainfo.xml /app/share/metainfo/io.github.arc2898.GextensionManager.metainfo.xml",
@@ -33,5 +39,8 @@
         }
       ]
     }
+  ],
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
   ]
 }
