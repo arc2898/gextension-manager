@@ -11,6 +11,8 @@ authors = ["arc2898"]
 gtk4 = "0.11"
 adw = { package = "libadwaita", version = "0.9", features = ["v1_4"] }
 glib = "0.22"
+zbus = "6"
+anyhow = "1"
 
 [profile.release]
 strip = true

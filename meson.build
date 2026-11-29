@@ -12,7 +12,7 @@ datadir = get_option('datadir')
 
 gextension_manager = custom_target(
   'gextension-manager',
-  input: files('Cargo.toml', 'src/main.rs', 'src/compat.rs'),
+  input: files('Cargo.toml', 'src/main.rs', 'src/compat.rs', 'src/shell.rs'),
   output: 'gextension-manager',
   command: [
     sh,
