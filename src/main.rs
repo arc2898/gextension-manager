@@ -6,6 +6,7 @@
 // flow in the next milestone.
 #[allow(dead_code)]
 mod compat;
+mod ego;
 mod shell;
 
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk4::gio;
 
+use ego::EgoClient;
 use shell::{ExtensionState, ShellClient};
 
 const APP_ID: &str = "io.github.arc2898.GextensionManager";
@@ -77,13 +79,7 @@ fn build_ui(app: &adw::Application) {
         .ok()
         .and_then(|client| client.shell_version().ok())
         .unwrap_or_else(|| "your Shell".to_string());
-    let discover = placeholder_page(
-        "system-search-symbolic",
-        "Discover Extensions",
-        &format!(
-            "Search extensions.gnome.org for Shell {shell_version}, check compatibility, and review an audit report before installing."
-        ),
-    );
+    let discover = build_discover_page(&shell_version, &toasts);
     let developer = placeholder_page(
         "utilities-terminal-symbolic",
         "Developer Tools",
@@ -267,6 +263,131 @@ fn load_installed(group: &adw::PreferencesGroup, toasts: &adw::ToastOverlay) {
 
         group.add(&row);
     }
+}
+
+/// Browse extensions.gnome.org and install compatible extensions directly.
+fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4::Widget {
+    let ego = match EgoClient::new() {
+        Ok(client) => Rc::new(client),
+        Err(err) => {
+            return placeholder_page(
+                "dialog-warning-symbolic",
+                "Cannot reach extensions.gnome.org",
+                &err.to_string(),
+            )
+            .upcast();
+        }
+    };
+    let shell = ShellClient::connect().ok().map(Rc::new);
+
+    let search = gtk4::SearchEntry::builder()
+        .placeholder_text("Search extensions.gnome.org")
+        .hexpand(true)
+        .build();
+    let button = gtk4::Button::with_label("Search");
+    let controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    controls.append(&search);
+    controls.append(&button);
+    controls.set_margin_top(12);
+    controls.set_margin_bottom(6);
+    controls.set_margin_start(12);
+    controls.set_margin_end(12);
+
+    let results = adw::PreferencesGroup::builder()
+        .title("Search results")
+        .build();
+    let page = adw::PreferencesPage::new();
+    page.add(&results);
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_child(Some(&page));
+    scroll.set_vexpand(true);
+
+    let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    container.append(&controls);
+    container.append(&scroll);
+
+    let run_search: Rc<dyn Fn()> = Rc::new({
+        let search = search.clone();
+        let results = results.clone();
+        let ego = ego.clone();
+        let shell = shell.clone();
+        let toasts = toasts.clone();
+        let shell_version = shell_version.to_string();
+        move || {
+            while let Some(child) = results.first_child() {
+                results.remove(&child);
+            }
+            let query = search.text().to_string();
+            if query.trim().is_empty() {
+                results.add(
+                    &adw::ActionRow::builder()
+                        .title("Type a name to search extensions.gnome.org")
+                        .build(),
+                );
+                return;
+            }
+
+            let extensions = match ego.search(&query, &shell_version) {
+                Ok(extensions) => extensions,
+                Err(err) => {
+                    toasts.add_toast(adw::Toast::new(&err.to_string()));
+                    return;
+                }
+            };
+            if extensions.is_empty() {
+                results.add(
+                    &adw::ActionRow::builder()
+                        .title("No extensions found")
+                        .build(),
+                );
+                return;
+            }
+
+            for extension in extensions {
+                let compatibility = compat::check(&shell_version, &extension.supported_versions());
+                let subtitle = format!(
+                    "by {} · {} downloads",
+                    extension.creator, extension.downloads
+                );
+                let row = adw::ActionRow::builder()
+                    .title(&extension.name)
+                    .subtitle(&subtitle)
+                    .build();
+                let badge = gtk4::Label::new(Some(match compatibility {
+                    compat::Compatibility::Exact => "Compatible",
+                    compat::Compatibility::SameSeries => "Same series",
+                    compat::Compatibility::Unsupported => "Unsupported",
+                }));
+                row.add_suffix(&badge);
+
+                if compatibility.is_installable()
+                    && let Some(client) = &shell
+                {
+                    let install = gtk4::Button::with_label("Install");
+                    let install_client = client.clone();
+                    let install_uuid = extension.uuid.clone();
+                    let install_toasts = toasts.clone();
+                    install.connect_clicked(move |_| {
+                        match install_client.install_remote(&install_uuid) {
+                            Ok(_) => install_toasts
+                                .add_toast(adw::Toast::new(&format!("Installed {}", install_uuid))),
+                            Err(err) => install_toasts.add_toast(adw::Toast::new(&err.to_string())),
+                        }
+                    });
+                    row.add_suffix(&install);
+                }
+                results.add(&row);
+            }
+        }
+    });
+
+    let search_activate = run_search.clone();
+    search.connect_activate(move |_| search_activate());
+    let search_clicked = run_search.clone();
+    button.connect_clicked(move |_| search_clicked());
+    run_search();
+
+    container.upcast()
 }
 
 fn placeholder_page(icon: &str, title: &str, description: &str) -> adw::StatusPage {

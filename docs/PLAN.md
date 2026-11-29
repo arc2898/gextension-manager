@@ -30,7 +30,7 @@ confinement is not an accepted category for third-party extension installers.
    `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`.
 2. **Shell integration** — zbus proxy, installed list, toggles, live error
    monitoring, reveal path, handling of system extensions.
-3. **Discovery** — EGO search/details, images, caching, compatibility badges.
+3. **Discovery (done)** — EGO search, in-memory caching, compatibility badges, install via D-Bus. Details/screenshots panel is still pending.
 4. **Audit and maintenance** — zip validation (zip-slip, size limits),
    metadata validation, static JS checks, abandonment heuristics.
 5. **Safety** — pre-change journal, error watchdog, automatic rollback,

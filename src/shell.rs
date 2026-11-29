@@ -146,6 +146,18 @@ impl ShellClient {
         })
     }
 
+    /// Ask GNOME Shell to download and install an extension from
+    /// extensions.gnome.org. The app never needs to write to the extensions
+    /// directory itself for this path.
+    pub fn install_remote(&self, uuid: &str) -> Result<String> {
+        zbus::block_on(async {
+            self.proxy
+                .call::<_, _, String>("InstallRemoteExtension", &(uuid,))
+                .await
+                .with_context(|| format!("InstallRemoteExtension failed for {uuid}"))
+        })
+    }
+
     pub fn uninstall(&self, uuid: &str) -> Result<bool> {
         zbus::block_on(async {
             self.proxy
