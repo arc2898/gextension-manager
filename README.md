@@ -25,7 +25,7 @@ extension installers.
 | GTK 4 / libadwaita UI following the system theme | Implemented (skeleton) |
 | Installed view with live extension state | Implemented |
 | Discover view: EGO search, compatibility badges, install button, cached results | Implemented |
-| Developer view | Placeholder |
+| Developer view: scaffold, validate, pack, install locally, check errors | Implemented |
 | Toggle, uninstall, preferences via GNOME Shell D-Bus | Implemented |
 | Reveal install folder via desktop portal | Implemented |
 | Compatibility check before installation | Logic implemented, UI pending |
@@ -34,7 +34,7 @@ extension installers.
 | Reliable background updates | Implemented (periodic check, opt-in auto-update via GNOME Shell) |
 | Abandonment / maintenance warnings (GitHub activity heuristic) | Implemented |
 | Developer scaffolding, packing, reloading | Planned |
-| Handle system extensions (read-only + guidance) | Planned |
+| Handle system extensions (read-only + package-manager guidance + path reveal) | Implemented |
 
 ## Building from source
 
