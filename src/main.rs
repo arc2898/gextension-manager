@@ -8,16 +8,19 @@
 mod audit;
 mod compat;
 mod ego;
+mod journal;
 mod maintenance;
+mod rollback;
 mod shell;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk4::gio;
 
 use ego::EgoClient;
+use journal::{Change, ChangeKind, Journal};
 use shell::{ExtensionState, ShellClient};
 
 const APP_ID: &str = "io.github.arc2898.GextensionManager";
@@ -30,6 +33,17 @@ fn main() -> glib::ExitCode {
 
 fn build_ui(app: &adw::Application) {
     let toasts = adw::ToastOverlay::new();
+    let journal = Rc::new(RefCell::new(Journal::load().unwrap_or_default()));
+    let auto_update = Rc::new(Cell::new(true));
+    let shell = ShellClient::connect().ok().map(Rc::new);
+    let shell_version = shell
+        .as_ref()
+        .and_then(|client| client.shell_version().ok())
+        .unwrap_or_else(|| "your Shell".to_string());
+
+    if let Some(client) = &shell {
+        recover_pending(&journal, client, &toasts);
+    }
 
     let installed_group = adw::PreferencesGroup::builder()
         .title("Installed Extensions")
@@ -45,7 +59,9 @@ fn build_ui(app: &adw::Application) {
         let group = installed_group.clone();
         let toasts = toasts.clone();
         let rows = installed_rows.clone();
-        move || load_installed(&group, &toasts, &rows)
+        let journal = journal.clone();
+        let shell = shell.clone();
+        move || load_installed(&group, &toasts, &rows, &journal, shell.clone())
     });
     refresh_list();
 
@@ -62,6 +78,14 @@ fn build_ui(app: &adw::Application) {
     header.pack_start(&refresh);
 
     let menu = gio::Menu::new();
+    menu.append_item(&gio::MenuItem::new(
+        Some("Check for Updates"),
+        Some("app.check-updates"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
+        Some("Automatic Updates"),
+        Some("app.auto-updates"),
+    ));
     menu.append_item(&gio::MenuItem::new(
         Some("Follow System Theme"),
         Some("app.theme-system"),
@@ -80,11 +104,8 @@ fn build_ui(app: &adw::Application) {
     menu_button.set_menu_model(Some(&menu));
     header.pack_end(&menu_button);
 
-    let shell_version = ShellClient::connect()
-        .ok()
-        .and_then(|client| client.shell_version().ok())
-        .unwrap_or_else(|| "your Shell".to_string());
-    let discover = build_discover_page(&shell_version, &toasts);
+    let update_ego = EgoClient::new().ok().map(Rc::new);
+    let discover = build_discover_page(&shell_version, &toasts, &journal, shell.as_deref());
     let developer = placeholder_page(
         "utilities-terminal-symbolic",
         "Developer Tools",
@@ -119,6 +140,37 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     add_theme_actions(app);
+    add_update_actions(
+        app,
+        &shell,
+        &update_ego,
+        &journal,
+        &toasts,
+        &auto_update,
+        &shell_version,
+    );
+
+    if let Some(client) = shell.clone() {
+        let check_ego = update_ego.clone();
+        let check_journal = journal.clone();
+        let check_toasts = toasts.clone();
+        let check_auto = auto_update.clone();
+        let check_version = shell_version.clone();
+        glib::timeout_add_seconds_local(6 * 3600, move || {
+            if let Some(ego) = &check_ego {
+                check_updates(
+                    ego,
+                    &client,
+                    &check_journal,
+                    &check_toasts,
+                    &check_auto,
+                    &check_version,
+                );
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     window.present();
 }
 
@@ -146,20 +198,22 @@ fn load_installed(
     group: &adw::PreferencesGroup,
     toasts: &adw::ToastOverlay,
     rows: &RefCell<Vec<gtk4::Widget>>,
+    journal: &Rc<RefCell<Journal>>,
+    shell: Option<Rc<ShellClient>>,
 ) {
     clear_rows(group, rows);
 
-    let client = match ShellClient::connect() {
-        Ok(client) => client,
-        Err(err) => {
-            let page = adw::StatusPage::builder()
+    let Some(client) = shell else {
+        add_row(
+            group,
+            rows,
+            &adw::StatusPage::builder()
                 .icon_name("dialog-warning-symbolic")
                 .title("GNOME Shell is not reachable")
-                .description(format!("{err}"))
-                .build();
-            add_row(group, rows, &page);
-            return;
-        }
+                .description("Start a GNOME Shell session to manage extensions.")
+                .build(),
+        );
+        return;
     };
 
     let extensions = match client.list() {
@@ -216,10 +270,31 @@ fn load_installed(
         let switch_client = client.clone();
         let switch_uuid = extension.uuid.clone();
         let switch_toasts = toasts.clone();
+        let switch_journal = journal.clone();
         row.connect_active_notify(move |row| {
             let enabled = row.is_active();
+            if enabled {
+                begin_change(
+                    &switch_journal,
+                    &switch_client,
+                    &switch_uuid,
+                    ChangeKind::Toggle,
+                    &switch_toasts,
+                );
+            }
             match switch_client.set_enabled(&switch_uuid, enabled) {
-                Ok(true) => {}
+                Ok(true) => {
+                    if enabled {
+                        watch_change(
+                            switch_client.clone(),
+                            switch_journal.clone(),
+                            switch_uuid.clone(),
+                            switch_toasts.clone(),
+                        );
+                    } else {
+                        let _ = switch_journal.borrow_mut().resolve(&switch_uuid);
+                    }
+                }
                 Ok(false) => {
                     switch_toasts.add_toast(adw::Toast::new("GNOME Shell refused the change"))
                 }
@@ -263,6 +338,7 @@ fn load_installed(
             let remove_group = group.clone();
             let remove_toasts = toasts.clone();
             let remove_rows = rows.clone();
+            let remove_journal = journal.clone();
             remove.connect_clicked(move |_| {
                 let dialog = adw::MessageDialog::builder()
                     .heading("Uninstall extension?")
@@ -276,12 +352,21 @@ fn load_installed(
                 let dialog_group = remove_group.clone();
                 let dialog_toasts = remove_toasts.clone();
                 let dialog_rows = remove_rows.clone();
+                let dialog_journal = remove_journal.clone();
+                let dialog_client_for_reload = dialog_client.clone();
                 dialog.connect_response(None, move |_, response| {
                     if response == "remove" {
                         match dialog_client.uninstall(&dialog_uuid) {
                             Ok(true) => {
+                                let _ = dialog_journal.borrow_mut().resolve(&dialog_uuid);
                                 dialog_toasts.add_toast(adw::Toast::new("Extension uninstalled"));
-                                load_installed(&dialog_group, &dialog_toasts, &dialog_rows);
+                                load_installed(
+                                    &dialog_group,
+                                    &dialog_toasts,
+                                    &dialog_rows,
+                                    &dialog_journal,
+                                    Some(dialog_client_for_reload.clone()),
+                                );
                             }
                             Ok(false) => dialog_toasts.add_toast(adw::Toast::new(
                                 "GNOME Shell refused to uninstall this extension",
@@ -299,8 +384,228 @@ fn load_installed(
     }
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Record a change before applying it so a broken Shell can be rolled back.
+fn begin_change(
+    journal: &Rc<RefCell<Journal>>,
+    client: &ShellClient,
+    uuid: &str,
+    kind: ChangeKind,
+    toasts: &adw::ToastOverlay,
+) {
+    let previous = client.info(uuid).ok();
+    let snapshot = previous
+        .as_ref()
+        .and_then(|extension| rollback::snapshot(&extension.path, uuid).ok())
+        .flatten();
+    let change = Change {
+        uuid: uuid.to_string(),
+        kind,
+        timestamp: now_secs(),
+        previous_enabled: previous
+            .as_ref()
+            .is_some_and(|extension| extension.state == ExtensionState::Active),
+        previous_version: previous.as_ref().and_then(|extension| extension.version),
+        previous_path: previous
+            .as_ref()
+            .map(|extension| extension.path.clone())
+            .unwrap_or_default(),
+        snapshot,
+    };
+    if let Err(err) = journal.borrow_mut().begin(change) {
+        toasts.add_toast(adw::Toast::new(&err.to_string()));
+    }
+}
+
+fn perform_rollback(client: &ShellClient, change: &Change, toasts: &adw::ToastOverlay) {
+    let _ = client.set_enabled(&change.uuid, false);
+    if let Some(snapshot) = &change.snapshot {
+        match rollback::restore(snapshot, &change.previous_path) {
+            Ok(()) => {
+                let _ = client.reload(&change.uuid);
+                if change.previous_enabled {
+                    let _ = client.set_enabled(&change.uuid, true);
+                }
+                toasts.add_toast(adw::Toast::new(&format!(
+                    "Rolled back {} after an error",
+                    change.uuid
+                )));
+            }
+            Err(err) => toasts.add_toast(adw::Toast::new(&err.to_string())),
+        }
+    } else {
+        toasts.add_toast(adw::Toast::new(&format!(
+            "Disabled {} after an error; no snapshot was available",
+            change.uuid
+        )));
+    }
+}
+
+/// Watch a recently changed extension for 90 seconds. An ERROR state triggers
+/// an automatic restore of the previous version.
+fn watch_change(
+    client: Rc<ShellClient>,
+    journal: Rc<RefCell<Journal>>,
+    uuid: String,
+    toasts: adw::ToastOverlay,
+) {
+    glib::timeout_add_seconds_local(5, move || {
+        let Some(change) = journal
+            .borrow()
+            .pending()
+            .iter()
+            .find(|change| change.uuid == uuid)
+            .cloned()
+        else {
+            return glib::ControlFlow::Break;
+        };
+
+        match client.info(&uuid) {
+            Ok(extension) if extension.state == ExtensionState::Error => {
+                perform_rollback(&client, &change, &toasts);
+                let _ = journal.borrow_mut().resolve(&uuid);
+                glib::ControlFlow::Break
+            }
+            Ok(_) if now_secs().saturating_sub(change.timestamp) < 90 => {
+                glib::ControlFlow::Continue
+            }
+            _ => {
+                let _ = journal.borrow_mut().resolve(&uuid);
+                glib::ControlFlow::Break
+            }
+        }
+    });
+}
+
+/// On startup, finish any change whose watchdog was interrupted by a crash.
+fn recover_pending(
+    journal: &Rc<RefCell<Journal>>,
+    client: &ShellClient,
+    toasts: &adw::ToastOverlay,
+) {
+    let pending: Vec<Change> = journal.borrow().pending().to_vec();
+    for change in pending {
+        match client.info(&change.uuid) {
+            Ok(extension) if extension.state == ExtensionState::Error => {
+                perform_rollback(client, &change, toasts)
+            }
+            Ok(_) => {}
+            Err(_) => toasts.add_toast(adw::Toast::new(&format!(
+                "Could not verify the pending change for {}",
+                change.uuid
+            ))),
+        }
+        let _ = journal.borrow_mut().resolve(&change.uuid);
+    }
+}
+
+fn check_updates(
+    ego: &EgoClient,
+    client: &Rc<ShellClient>,
+    journal: &Rc<RefCell<Journal>>,
+    toasts: &adw::ToastOverlay,
+    auto: &Cell<bool>,
+    shell_version: &str,
+) {
+    let Ok(installed) = client.list() else {
+        return;
+    };
+    let mut outdated = Vec::new();
+    for extension in installed {
+        if let Ok(remote) = ego.info(&extension.uuid, shell_version)
+            && remote.version.unwrap_or(0) > extension.version.unwrap_or(0)
+        {
+            outdated.push(extension.uuid);
+        }
+    }
+
+    if outdated.is_empty() {
+        toasts.add_toast(adw::Toast::new("All extensions are up to date"));
+        return;
+    }
+
+    if auto.get() {
+        for uuid in &outdated {
+            begin_change(journal, client, uuid, ChangeKind::Update, toasts);
+        }
+        match client.check_for_updates() {
+            Ok(()) => {
+                for uuid in &outdated {
+                    watch_change(
+                        client.clone(),
+                        journal.clone(),
+                        uuid.clone(),
+                        toasts.clone(),
+                    );
+                }
+                toasts.add_toast(adw::Toast::new(&format!(
+                    "Updating {} extension(s)",
+                    outdated.len()
+                )));
+            }
+            Err(err) => toasts.add_toast(adw::Toast::new(&err.to_string())),
+        }
+    } else {
+        toasts.add_toast(adw::Toast::new(&format!(
+            "{} update(s) available",
+            outdated.len()
+        )));
+    }
+}
+
+fn add_update_actions(
+    app: &adw::Application,
+    shell: &Option<Rc<ShellClient>>,
+    ego: &Option<Rc<EgoClient>>,
+    journal: &Rc<RefCell<Journal>>,
+    toasts: &adw::ToastOverlay,
+    auto: &Rc<Cell<bool>>,
+    shell_version: &str,
+) {
+    let check_shell = shell.clone();
+    let check_ego = ego.clone();
+    let check_journal = journal.clone();
+    let check_toasts = toasts.clone();
+    let check_auto = auto.clone();
+    let check_version = shell_version.to_string();
+    app.add_action_entries([gio::ActionEntry::builder("check-updates")
+        .activate(move |_, _, _| {
+            if let (Some(client), Some(ego)) = (&check_shell, &check_ego) {
+                check_updates(
+                    ego,
+                    client,
+                    &check_journal,
+                    &check_toasts,
+                    &check_auto,
+                    &check_version,
+                );
+            }
+        })
+        .build()]);
+
+    let action = gio::SimpleAction::new_stateful("auto-updates", None, &true.to_variant());
+    let flag = auto.clone();
+    action.connect_activate(move |action, _| {
+        let next = !flag.get();
+        flag.set(next);
+        action.set_state(&next.to_variant());
+    });
+    app.add_action(&action);
+}
+
 /// Browse extensions.gnome.org and install compatible extensions directly.
-fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4::Widget {
+fn build_discover_page(
+    shell_version: &str,
+    toasts: &adw::ToastOverlay,
+    journal: &Rc<RefCell<Journal>>,
+    shell: Option<&ShellClient>,
+) -> gtk4::Widget {
     let ego = match EgoClient::new() {
         Ok(client) => Rc::new(client),
         Err(err) => {
@@ -312,7 +617,7 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
             .upcast();
         }
     };
-    let shell = ShellClient::connect().ok().map(Rc::new);
+    let shell = shell.cloned().map(Rc::new);
 
     let search = gtk4::SearchEntry::builder()
         .placeholder_text("Search extensions.gnome.org")
@@ -348,6 +653,7 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
         let shell = shell.clone();
         let toasts = toasts.clone();
         let rows = result_rows.clone();
+        let journal = journal.clone();
         let shell_version = shell_version.to_string();
         move || {
             clear_rows(&results, &rows);
@@ -407,6 +713,7 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
                     let install_extension = extension.clone();
                     let install_toasts = toasts.clone();
                     let install_ego = ego.clone();
+                    let install_journal = journal.clone();
                     let install_version = shell_version.clone();
                     let install_source = extension.url.clone();
                     install.connect_clicked(move |_| {
@@ -477,15 +784,31 @@ fn build_discover_page(shell_version: &str, toasts: &adw::ToastOverlay) -> gtk4:
                         let dialog_client = install_client.clone();
                         let dialog_uuid = install_uuid.clone();
                         let dialog_toasts = install_toasts.clone();
+                        let dialog_journal = install_journal.clone();
                         dialog.connect_response(None, move |_, response| {
                             if response != "install" {
                                 return;
                             }
                             match dialog_client.install_remote(&dialog_uuid) {
-                                Ok(_) => dialog_toasts.add_toast(adw::Toast::new(&format!(
-                                    "Installed {}",
-                                    dialog_uuid
-                                ))),
+                                Ok(_) => {
+                                    begin_change(
+                                        &dialog_journal,
+                                        &dialog_client,
+                                        &dialog_uuid,
+                                        ChangeKind::Install,
+                                        &dialog_toasts,
+                                    );
+                                    watch_change(
+                                        dialog_client.clone(),
+                                        dialog_journal.clone(),
+                                        dialog_uuid.clone(),
+                                        dialog_toasts.clone(),
+                                    );
+                                    dialog_toasts.add_toast(adw::Toast::new(&format!(
+                                        "Installed {}",
+                                        dialog_uuid
+                                    )));
+                                }
                                 Err(err) => {
                                     dialog_toasts.add_toast(adw::Toast::new(&err.to_string()))
                                 }

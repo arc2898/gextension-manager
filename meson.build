@@ -20,6 +20,8 @@ gextension_manager = custom_target(
     'src/ego.rs',
     'src/audit.rs',
     'src/maintenance.rs',
+    'src/journal.rs',
+    'src/rollback.rs',
   ),
   output: 'gextension-manager',
   command: [

@@ -39,6 +39,8 @@ pub struct RemoteExtension {
     #[serde(default)]
     pub downloads: u64,
     #[serde(default)]
+    pub version: Option<i64>,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub icon: String,
@@ -137,6 +139,25 @@ impl EgoClient {
         Ok(response.extensions)
     }
 
+    /// Look up one extension by UUID for update checks.
+    pub fn info(&self, uuid: &str, shell_version: &str) -> Result<RemoteExtension> {
+        let mut url = reqwest::Url::parse(&format!("{API}/extension-info/"))
+            .context("invalid extensions.gnome.org URL")?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("uuid", uuid);
+            pairs.append_pair("shell_version", shell_version);
+        }
+        self.http
+            .get(url)
+            .send()
+            .context("extension info request failed")?
+            .error_for_status()
+            .context("extension info request was rejected")?
+            .json()
+            .context("cannot parse extension info")
+    }
+
     /// Download an extension bundle into memory for auditing.
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         Ok(self
@@ -213,6 +234,7 @@ mod tests {
             description: String::new(),
             pk: 307,
             downloads: 12_480_247,
+            version: Some(110),
             url: String::new(),
             icon: String::new(),
             screenshot: String::new(),

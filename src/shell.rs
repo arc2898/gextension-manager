@@ -132,6 +132,36 @@ impl ShellClient {
         })
     }
 
+    pub fn info(&self, uuid: &str) -> Result<InstalledExtension> {
+        zbus::block_on(async {
+            let info: HashMap<String, OwnedVariant> = self
+                .proxy
+                .call("GetExtensionInfo", &(uuid,))
+                .await
+                .with_context(|| format!("GetExtensionInfo failed for {uuid}"))?;
+            Ok(parse(uuid.to_string(), info))
+        })
+    }
+
+    pub fn reload(&self, uuid: &str) -> Result<()> {
+        zbus::block_on(async {
+            self.proxy
+                .call::<_, _, ()>("ReloadExtension", &(uuid,))
+                .await
+                .with_context(|| format!("ReloadExtension failed for {uuid}"))
+        })
+    }
+
+    /// Ask GNOME Shell to update all extensions that have newer versions.
+    pub fn check_for_updates(&self) -> Result<()> {
+        zbus::block_on(async {
+            self.proxy
+                .call::<_, _, ()>("CheckForUpdates", &())
+                .await
+                .context("CheckForUpdates failed")
+        })
+    }
+
     pub fn set_enabled(&self, uuid: &str, enabled: bool) -> Result<bool> {
         zbus::block_on(async {
             let method = if enabled {

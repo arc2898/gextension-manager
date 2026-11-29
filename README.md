@@ -30,8 +30,8 @@ extension installers.
 | Reveal install folder via desktop portal | Implemented |
 | Compatibility check before installation | Logic implemented, UI pending |
 | Pre-install static audit report (zip-slip, metadata, code patterns) | Implemented |
-| Automatic rollback on extension failure | Planned |
-| Reliable background updates | Planned |
+| Automatic rollback on extension failure | Implemented (journal, 90 s watchdog, startup recovery) |
+| Reliable background updates | Implemented (periodic check, opt-in auto-update via GNOME Shell) |
 | Abandonment / maintenance warnings (GitHub activity heuristic) | Implemented |
 | Developer scaffolding, packing, reloading | Planned |
 | Handle system extensions (read-only + guidance) | Planned |
