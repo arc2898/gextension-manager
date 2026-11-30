@@ -10,6 +10,7 @@ mod compat;
 mod dev;
 mod ego;
 mod fuzzy;
+mod icons;
 mod journal;
 mod maintenance;
 mod rollback;
@@ -386,13 +387,9 @@ fn load_installed(
         if !extension.description.is_empty() {
             row.set_tooltip_text(Some(&extension.description));
         }
-        if let Some(ego) = &ego
-            && let Ok(remote) = ego.info(&extension.uuid, "")
-            && let Some(url) = EgoClient::asset_url(&remote.icon)
-            && let Some(image) = asset_image(ego, &url, 32)
-        {
-            row.add_prefix(&image);
-        }
+        let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
+        icon.set_pixel_size(24);
+        row.add_prefix(&icon);
         let switch = gtk4::Switch::new();
         switch.set_active(extension.state == ExtensionState::Active);
         switch.set_valign(gtk4::Align::Center);
@@ -1001,13 +998,12 @@ fn build_discover_page(
                     .title(&extension.name)
                     .subtitle(&subtitle)
                     .build();
-                if let Some(url) = EgoClient::asset_url(&extension.icon)
-                    && let Some(image) = asset_image(&ego, &url, 32)
-                {
-                    row.add_prefix(&image);
-                }
+                let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
+                icon.set_pixel_size(24);
+                row.add_prefix(&icon);
                 if let Some(url) = EgoClient::asset_url(&extension.screenshot)
                     && let Some(image) = asset_image(&ego, &url, 220)
+                    && image.file().is_some()
                 {
                     let image_row = adw::ActionRow::new();
                     image_row.add_suffix(&image);
@@ -1267,6 +1263,7 @@ fn add_developer_action(
             let dialog = adw::MessageDialog::builder()
                 .heading("Developer — install local extension")
                 .body("Drop a folder or a .shell-extension.zip here, or choose one. The extension is installed directly into your GNOME Shell extensions directory and reloaded.")
+                .transient_for(&install_window)
                 .build();
             dialog.set_extra_child(Some(&box_));
             dialog.add_response("close", "Close");

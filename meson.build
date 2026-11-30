@@ -1,7 +1,7 @@
 project(
   'gextension-manager',
   'c',
-  version: '0.1.4',
+  version: '0.1.5',
   meson_version: '>= 1.2.0',
 )
 
@@ -25,6 +25,7 @@ gextension_manager = custom_target(
     'src/dev.rs',
     'src/fuzzy.rs',
     'src/theme.rs',
+    'src/icons.rs',
   ),
   output: 'gextension-manager',
   command: [
