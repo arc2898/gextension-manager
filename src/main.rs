@@ -177,6 +177,10 @@ fn build_ui(app: &adw::Application) {
         Some("app.accent-color"),
     ));
     menu.append_item(&gio::MenuItem::new(
+        Some("Developer"),
+        Some("app.developer"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
         Some("Follow System Theme"),
         Some("app.theme-system"),
     ));
@@ -202,16 +206,11 @@ fn build_ui(app: &adw::Application) {
         shell.as_deref(),
         refresh_list.clone(),
     );
-    let developer = build_developer_page(&shell_version, &toasts, shell.as_deref());
-
     let view_stack = adw::ViewStack::new();
     view_stack.add_titled(&installed_scroll, Some("installed"), "Installed");
     view_stack.add_titled(&discover, Some("discover"), "Discover");
-    view_stack.add_titled(&developer, Some("developer"), "Developer");
-    match std::env::var("GEXTENSION_MANAGER_TAB").as_deref() {
-        Ok("developer") => view_stack.set_visible_child(&developer),
-        Ok("discover") => view_stack.set_visible_child(&discover),
-        _ => {}
+    if std::env::var("GEXTENSION_MANAGER_TAB").as_deref() == Ok("discover") {
+        view_stack.set_visible_child(&discover);
     }
 
     let switcher = adw::ViewSwitcher::builder()
@@ -250,6 +249,7 @@ fn build_ui(app: &adw::Application) {
     }
 
     add_theme_actions(app, &window, &toasts, &translucent);
+    add_developer_action(app, &window, &toasts, shell.as_deref(), &refresh_list);
     add_update_actions(
         app,
         &shell,
@@ -1183,221 +1183,167 @@ fn build_discover_page(
     container.upcast()
 }
 
-fn build_developer_page(
-    shell_version: &str,
+fn add_developer_action(
+    app: &adw::Application,
+    window: &adw::ApplicationWindow,
     toasts: &adw::ToastOverlay,
     shell: Option<&ShellClient>,
-) -> gtk4::Widget {
-    let uuid_entry = gtk4::Entry::builder()
-        .placeholder_text("hello@example.org")
-        .hexpand(true)
-        .build();
-    let name_entry = gtk4::Entry::builder()
-        .placeholder_text("Hello World")
-        .hexpand(true)
-        .build();
-    let description_entry = gtk4::Entry::builder()
-        .placeholder_text("What your extension does")
-        .hexpand(true)
-        .build();
-
-    let templates = gtk4::StringList::new(&[
-        dev::Template::Blank.label(),
-        dev::Template::PanelButton.label(),
-        dev::Template::Preferences.label(),
-        dev::Template::Settings.label(),
-    ]);
-    let template_row = adw::ComboRow::builder()
-        .title("Template")
-        .model(&templates)
-        .build();
-
-    let uuid_row = adw::ActionRow::builder().title("UUID").build();
-    uuid_row.add_suffix(&uuid_entry);
-    let name_row = adw::ActionRow::builder().title("Name").build();
-    name_row.add_suffix(&name_entry);
-    let description_row = adw::ActionRow::builder().title("Description").build();
-    description_row.add_suffix(&description_entry);
-
-    let create = gtk4::Button::with_label("Create project");
-    let create_row = adw::ActionRow::builder()
-        .title("Scaffold a new extension")
-        .subtitle("Creates metadata, source, build files, and optionally preferences and schemas")
-        .build();
-    create_row.add_suffix(&create);
-
-    let form = adw::PreferencesGroup::builder()
-        .title("New extension")
-        .build();
-    form.add(&uuid_row);
-    form.add(&name_row);
-    form.add(&description_row);
-    form.add(&template_row);
-    form.add(&create_row);
-
-    let results = adw::PreferencesGroup::builder()
-        .title("Projects created in this session")
-        .build();
-    let result_rows = Rc::new(RefCell::new(Vec::new()));
-    let page = adw::PreferencesPage::new();
-    page.add(&form);
-    page.add(&results);
-    let scroll = gtk4::ScrolledWindow::new();
-    scroll.set_child(Some(&page));
-    scroll.set_vexpand(true);
-    let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    container.append(&scroll);
-
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let projects_root = data_home.join("gextension-manager/projects");
-    let shell = shell.cloned().map(Rc::new);
-    let shell_version = shell_version.to_string();
-    let toasts_for_create = toasts.clone();
-
-    create.connect_clicked(move |_| {
-        let uuid = uuid_entry.text().trim().to_string();
-        let name = name_entry.text().trim().to_string();
-        let description = description_entry.text().trim().to_string();
-        if !uuid.contains('@') || name.is_empty() {
-            toasts_for_create.add_toast(adw::Toast::new(
-                "Enter a name and a UUID such as hello@example.org",
-            ));
-            return;
-        }
-        let template = match template_row.selected() {
-            1 => dev::Template::PanelButton,
-            2 => dev::Template::Preferences,
-            3 => dev::Template::Settings,
-            _ => dev::Template::Blank,
-        };
-        let project = match dev::create_project(
-            &projects_root,
-            &uuid,
-            &name,
-            &description,
-            &shell_version,
-            template,
-        ) {
-            Ok(project) => project,
-            Err(err) => {
-                toasts_for_create.add_toast(adw::Toast::new(&err.to_string()));
-                return;
-            }
-        };
-
-        let row = adw::ActionRow::builder()
-            .title(&name)
-            .subtitle(project.to_string_lossy())
-            .build();
-
-        let validate = gtk4::Button::with_label("Validate");
-        let validate_project = project.clone();
-        let validate_version = shell_version.clone();
-        let validate_toasts = toasts_for_create.clone();
-        validate.connect_clicked(move |_| {
-            match dev::validate_project(&validate_project, &validate_version) {
-                Ok(issues) if issues.is_empty() => {
-                    validate_toasts.add_toast(adw::Toast::new("No issues found"));
-                }
-                Ok(issues) => {
-                    let body = issues
-                        .iter()
-                        .map(|issue| format!("{:?}: {}", issue.level, issue.message))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let dialog = adw::MessageDialog::builder()
-                        .heading("Validation results")
-                        .body(&body)
-                        .build();
-                    dialog.add_response("ok", "OK");
-                    dialog.present();
-                }
-                Err(err) => validate_toasts.add_toast(adw::Toast::new(&err.to_string())),
-            }
-        });
-        row.add_suffix(&validate);
-
-        let pack = gtk4::Button::with_label("Pack zip");
-        let pack_project = project.clone();
-        let pack_uuid = uuid.clone();
-        let pack_toasts = toasts_for_create.clone();
-        pack.connect_clicked(move |_| {
-            let zip_path = pack_project
-                .parent()
-                .unwrap_or(&pack_project)
-                .join(format!("{pack_uuid}.zip"));
-            match dev::pack_project(&pack_project, &zip_path) {
-                Ok(path) => {
-                    pack_toasts.add_toast(adw::Toast::new(&format!("Packed to {}", path.display())))
-                }
-                Err(err) => pack_toasts.add_toast(adw::Toast::new(&err.to_string())),
-            }
-        });
-        row.add_suffix(&pack);
-
-        if let Some(client) = &shell {
-            let install = gtk4::Button::with_label("Install locally");
-            let install_project = project.clone();
-            let install_uuid = uuid.clone();
-            let install_client = client.clone();
-            let install_toasts = toasts_for_create.clone();
-            install.connect_clicked(move |_| {
-                match dev::install_local(&install_project, &install_uuid) {
-                    Ok(path) => {
-                        if let Err(err) = install_client.reload(&install_uuid) {
-                            install_toasts.add_toast(adw::Toast::new(&err.to_string()));
-                        }
-                        install_toasts.add_toast(adw::Toast::new(&format!(
-                            "Installed to {}",
-                            path.display()
-                        )));
+    refresh_installed: &Rc<dyn Fn()>,
+) {
+    let install_window = window.clone();
+    let install_toasts = toasts.clone();
+    let install_client = shell.cloned().map(Rc::new);
+    let install_refresh = refresh_installed.clone();
+    app.add_action_entries([gio::ActionEntry::builder("developer")
+        .activate(move |_, _, _| {
+            let drop = gtk4::DropTarget::new(
+                gtk4::gdk::FileList::static_type(),
+                gtk4::gdk::DragAction::COPY,
+            );
+            let drop_toasts = install_toasts.clone();
+            let drop_client = install_client.clone();
+            let drop_refresh = install_refresh.clone();
+            drop.connect_drop(move |_, value, _, _| {
+                let mut installed = false;
+                if let Ok(file) = value.get::<gio::File>() {
+                    install_local_file(
+                        &file,
+                        &drop_toasts,
+                        drop_client.as_deref(),
+                        &drop_refresh,
+                    );
+                    installed = true;
+                } else if let Ok(files) = value.get::<gtk4::gdk::FileList>() {
+                    for file in files.files() {
+                        install_local_file(
+                            &file,
+                            &drop_toasts,
+                            drop_client.as_deref(),
+                            &drop_refresh,
+                        );
+                        installed = true;
                     }
-                    Err(err) => install_toasts.add_toast(adw::Toast::new(&err.to_string())),
                 }
+                installed
             });
-            row.add_suffix(&install);
 
-            let errors = gtk4::Button::with_label("Check errors");
-            let errors_client = client.clone();
-            let errors_uuid = uuid.clone();
-            let errors_toasts = toasts_for_create.clone();
-            errors.connect_clicked(move |_| match errors_client.errors(&errors_uuid) {
-                Ok(list) if list.is_empty() => {
-                    errors_toasts.add_toast(adw::Toast::new("No Shell errors reported"))
-                }
-                Ok(list) => {
-                    let dialog = adw::MessageDialog::builder()
-                        .heading("Shell errors")
-                        .body(list.join("\n"))
-                        .build();
-                    dialog.add_response("ok", "OK");
-                    dialog.present();
-                }
-                Err(err) => errors_toasts.add_toast(adw::Toast::new(&err.to_string())),
-            });
-            row.add_suffix(&errors);
+            let drop_area = gtk4::Label::builder()
+                .label("Drop a folder or .zip extension here")
+                .margin_top(32)
+                .margin_bottom(32)
+                .margin_start(32)
+                .margin_end(32)
+                .build();
+            drop_area.add_controller(drop);
 
-            let reveal = gtk4::Button::from_icon_name("folder-open-symbolic");
-            reveal.set_tooltip_text(Some("Reveal project folder"));
-            let reveal_client = client.clone();
-            let reveal_path = project.clone();
-            let reveal_toasts = toasts_for_create.clone();
-            reveal.connect_clicked(move |_| {
-                if let Err(err) = reveal_client.reveal_path(&reveal_path.to_string_lossy()) {
-                    reveal_toasts.add_toast(adw::Toast::new(&err.to_string()));
-                }
+            let pick = gtk4::Button::with_label("Choose folder or zip…");
+            let pick_toasts = install_toasts.clone();
+            let pick_client = install_client.clone();
+            let pick_refresh = install_refresh.clone();
+            let pick_parent = install_window.clone();
+            pick.connect_clicked(move |_| {
+                let dialog = gtk4::FileDialog::builder()
+                    .title("Select an extension folder or .shell-extension.zip")
+                    .build();
+                let toasts = pick_toasts.clone();
+                let client = pick_client.clone();
+                let refresh = pick_refresh.clone();
+                let parent = pick_parent.clone();
+                dialog.open(Some(&parent), gio::Cancellable::NONE, move |result| {
+                    if let Ok(file) = result {
+                        install_local_file(&file, &toasts, client.as_deref(), &refresh);
+                    }
+                });
             });
-            row.add_suffix(&reveal);
+
+            let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+            box_.set_margin_top(12);
+            box_.set_margin_bottom(12);
+            box_.set_margin_start(12);
+            box_.set_margin_end(12);
+            box_.append(&drop_area);
+            box_.append(&pick);
+
+            let dialog = adw::MessageDialog::builder()
+                .heading("Developer — install local extension")
+                .body("Drop a folder or a .shell-extension.zip here, or choose one. The extension is installed directly into your GNOME Shell extensions directory and reloaded.")
+                .build();
+            dialog.set_extra_child(Some(&box_));
+            dialog.add_response("close", "Close");
+            if std::env::var("GEXTENSION_MANAGER_OPEN_DEVELOPER").as_deref() == Ok("1") {
+                dialog.present();
+            }
+        })
+        .build()]);
+    if std::env::var("GEXTENSION_MANAGER_OPEN_DEVELOPER").as_deref() == Ok("1") {
+        let action = app.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            action.activate_action("developer", None);
+            glib::ControlFlow::Break
+        });
+    }
+}
+
+fn install_local_file(
+    file: &gio::File,
+    toasts: &adw::ToastOverlay,
+    shell: Option<&ShellClient>,
+    refresh: &Rc<dyn Fn()>,
+) {
+    let path = file.path();
+    let Some(path) = path else {
+        toasts.add_toast(adw::Toast::new("Could not read that location"));
+        return;
+    };
+    let result = if path.is_dir() {
+        let metadata = path.join("metadata.json");
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&metadata).unwrap_or_default())
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("uuid")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .ok_or_else(|| anyhow::anyhow!("Folder has no valid metadata.json"))
+            .and_then(|uuid| {
+                let target = dev::install_local(&path, &uuid)?;
+                Ok((uuid, target))
+            })
+    } else if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        std::fs::read(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| dev::read_bundle(&bytes))
+            .and_then(|bundle| {
+                let uuid = bundle.uuid.clone();
+                let target = dev::install_bundle(&bundle)?;
+                Ok((uuid, target))
+            })
+    } else {
+        Err(anyhow::anyhow!("Choose a folder or a .zip file"))
+    };
+
+    match result {
+        Ok((uuid, target)) => {
+            if let Some(client) = shell {
+                if let Err(err) = client.uninstall(&uuid) {
+                    eprintln!("pre-reload uninstall: {err}");
+                }
+                if let Err(err) = client.reload(&uuid) {
+                    toasts.add_toast(adw::Toast::new(&err.to_string()));
+                }
+            }
+            refresh();
+            toasts.add_toast(adw::Toast::new(&format!(
+                "Installed to {}",
+                target.display()
+            )));
         }
-
-        clear_rows(&results, &result_rows);
-        add_row(&results, &result_rows, &row);
-    });
-
-    container.upcast()
+        Err(err) => toasts.add_toast(adw::Toast::new(&err.to_string())),
+    }
 }
 
 fn placeholder_page(icon: &str, title: &str, description: &str) -> adw::StatusPage {

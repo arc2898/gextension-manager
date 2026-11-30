@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Developer tools: scaffold, validate, pack, and install local extensions.
+//!
+//! The scaffolding helpers remain available to the API and tests; the GUI
+//! exposes the folder/zip installer through the application menu.
+
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -301,6 +306,80 @@ pub fn validate_project(root: &Path, shell_version: &str) -> Result<Vec<Issue>> 
     Ok(issues)
 }
 
+pub struct LocalBundle {
+    pub uuid: String,
+    pub name: String,
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+/// Read a `.shell-extension.zip` bundle into memory, validating paths and
+/// metadata before anything is written to the extensions directory.
+pub fn read_bundle(data: &[u8]) -> Result<LocalBundle> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(data)).context("not a valid extension zip")?;
+    let mut metadata: Option<serde_json::Value> = None;
+    let mut files = Vec::new();
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .with_context(|| format!("cannot read zip entry {index}"))?;
+        let name = file.name().context("invalid zip entry name")?.into_owned();
+        let path = Path::new(&name);
+        if name.starts_with('/')
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            anyhow::bail!("unsafe path in zip: {name}");
+        }
+        if file.size() > 8 * 1024 * 1024 {
+            anyhow::bail!("zip entry too large: {name}");
+        }
+        let mut contents = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut contents)
+            .with_context(|| format!("cannot read {name}"))?;
+        if name == "metadata.json" {
+            metadata =
+                Some(serde_json::from_slice(&contents).context("cannot parse metadata.json")?);
+        }
+        files.push((path.to_path_buf(), contents));
+    }
+    let metadata = metadata.context("zip has no metadata.json")?;
+    let uuid = metadata
+        .get("uuid")
+        .and_then(|value| value.as_str())
+        .context("metadata.json has no uuid")?
+        .to_string();
+    let name = metadata
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or(&uuid)
+        .to_string();
+    Ok(LocalBundle { uuid, name, files })
+}
+
+/// Install an in-memory bundle into `~/.local/share/gnome-shell/extensions/<uuid>`.
+pub fn install_bundle(bundle: &LocalBundle) -> Result<PathBuf> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .context("cannot determine the user data directory")?;
+    let target = data_home.join("gnome-shell/extensions").join(&bundle.uuid);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .with_context(|| format!("cannot replace {}", target.display()))?;
+    }
+    for (relative, contents) in &bundle.files {
+        let destination = target.join(relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).context("cannot create extension directory")?;
+        }
+        std::fs::write(&destination, contents)
+            .with_context(|| format!("cannot write {}", destination.display()))?;
+    }
+    Ok(target)
+}
+
 /// Copy a local project into the per-user GNOME Shell extensions directory.
 /// This is the developer "install from folder" shortcut; normal installation
 /// from extensions.gnome.org goes through GNOME Shell's D-Bus API instead.
@@ -373,6 +452,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn temp_dir(name: &str) -> PathBuf {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -439,6 +519,39 @@ mod tests {
         .unwrap();
         let issues = validate_project(&project, "51").unwrap();
         assert!(issues.iter().any(|issue| issue.level == IssueLevel::Error));
+    }
+
+    #[test]
+    fn reads_bundle_and_rejects_unsafe_paths() {
+        let root = temp_dir("bundle");
+        let project = create_project(
+            &root,
+            "bundle@example.org",
+            "Bundle Demo",
+            "A test",
+            "51",
+            Template::Blank,
+        )
+        .unwrap();
+        let zip_path = root.join("bundle.zip");
+        pack_project(&project, &zip_path).unwrap();
+        let bundle = read_bundle(&std::fs::read(zip_path).unwrap()).unwrap();
+        assert_eq!(bundle.uuid, "bundle@example.org");
+        assert_eq!(bundle.name, "Bundle Demo");
+        assert!(
+            bundle
+                .files
+                .iter()
+                .any(|(path, _)| path == Path::new("metadata.json"))
+        );
+
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file("../evil.js", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"x").unwrap();
+        let evil = writer.finish().unwrap().into_inner();
+        assert!(read_bundle(&evil).is_err());
     }
 
     #[test]
