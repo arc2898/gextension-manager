@@ -177,9 +177,10 @@ fn build_ui(app: &adw::Application) {
         Some("Accent Colour…"),
         Some("app.accent-color"),
     ));
+    menu.append_item(&gio::MenuItem::new(Some("Settings"), Some("app.settings")));
     menu.append_item(&gio::MenuItem::new(
         Some("Developer"),
-        Some("app.developer"),
+        Some("win.developer"),
     ));
     menu.append_item(&gio::MenuItem::new(
         Some("Follow System Theme"),
@@ -250,7 +251,8 @@ fn build_ui(app: &adw::Application) {
     }
 
     add_theme_actions(app, &window, &toasts, &translucent);
-    add_developer_action(app, &window, &toasts, shell.as_deref(), &refresh_list);
+    add_settings_action(app, &window, &toasts, &auto_update, &translucent);
+    add_developer_action(&window, &toasts, shell.as_deref(), &refresh_list);
     add_update_actions(
         app,
         &shell,
@@ -388,7 +390,7 @@ fn load_installed(
             row.set_tooltip_text(Some(&extension.description));
         }
         let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
-        icon.set_pixel_size(24);
+        icon.set_icon_size(gtk4::IconSize::Large);
         row.add_prefix(&icon);
         let switch = gtk4::Switch::new();
         switch.set_active(extension.state == ExtensionState::Active);
@@ -845,6 +847,151 @@ fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Imag
     Some(image)
 }
 
+/// Proper preferences page, opened from the application menu.
+fn add_settings_action(
+    app: &adw::Application,
+    window: &adw::ApplicationWindow,
+    toasts: &adw::ToastOverlay,
+    auto_update: &Rc<Cell<bool>>,
+    translucent: &Rc<Cell<bool>>,
+) {
+    let settings_window = window.clone();
+    let settings_toasts = toasts.clone();
+    let update_flag = auto_update.clone();
+    let transparency_flag = translucent.clone();
+    app.add_action_entries([gio::ActionEntry::builder("settings")
+        .activate(move |_, _, _| {
+            let page = adw::PreferencesPage::new();
+
+            let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
+            let light = gtk4::CheckButton::with_label("Light");
+            let dark = gtk4::CheckButton::with_label("Dark");
+            light.set_group(Some(&dark));
+            dark.set_active(
+                adw::StyleManager::default().color_scheme() == adw::ColorScheme::ForceDark,
+            );
+            if adw::StyleManager::default().color_scheme() != adw::ColorScheme::ForceDark {
+                light.set_active(true);
+            }
+            light.connect_active_notify(|button| {
+                if button.is_active() {
+                    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+                }
+            });
+            dark.connect_active_notify(|button| {
+                if button.is_active() {
+                    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+                }
+            });
+            let scheme_row = adw::ActionRow::builder().title("Colour scheme").build();
+            let scheme_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            scheme_box.append(&light);
+            scheme_box.append(&dark);
+            scheme_row.add_suffix(&scheme_box);
+            appearance.add(&scheme_row);
+
+            let theme_row = adw::ActionRow::builder()
+                .title("GTK theme")
+                .subtitle("Load the current GTK 4 theme stylesheet")
+                .build();
+            let theme_button = gtk4::Button::with_label("Apply");
+            let theme_toasts = settings_toasts.clone();
+            theme_button.connect_clicked(move |_| match theme::apply_user_theme() {
+                Some(name) => {
+                    theme_toasts.add_toast(adw::Toast::new(&format!("Using GTK theme: {name}")))
+                }
+                None => theme_toasts.add_toast(adw::Toast::new("No GTK 4 theme stylesheet found")),
+            });
+            theme_row.add_suffix(&theme_button);
+            appearance.add(&theme_row);
+
+            let font_row = adw::ActionRow::builder().title("Font").build();
+            let font_entry = gtk4::Entry::builder()
+                .placeholder_text("Cantarell 11")
+                .build();
+            font_row.add_suffix(&font_entry);
+            appearance.add(&font_row);
+
+            let accent_row = adw::ActionRow::builder().title("Accent colour").build();
+            let accent_entry = gtk4::Entry::builder().placeholder_text("#3584e4").build();
+            accent_row.add_suffix(&accent_entry);
+            appearance.add(&accent_row);
+
+            let transparency = adw::SwitchRow::builder()
+                .title("Translucent window")
+                .subtitle("Semi-transparent window background")
+                .active(transparency_flag.get())
+                .build();
+            let transparency_window = settings_window.clone();
+            let transparency_flag = transparency_flag.clone();
+            transparency.connect_active_notify(move |row| {
+                transparency_flag.set(row.is_active());
+                theme::set_translucent(&transparency_window, row.is_active());
+            });
+            appearance.add(&transparency);
+            page.add(&appearance);
+
+            let updates = adw::PreferencesGroup::builder().title("Updates").build();
+            let auto = adw::SwitchRow::builder()
+                .title("Automatic updates")
+                .subtitle("Check every six hours and update with rollback protection")
+                .active(update_flag.get())
+                .build();
+            let auto_flag = update_flag.clone();
+            auto.connect_active_notify(move |row| auto_flag.set(row.is_active()));
+            updates.add(&auto);
+
+            let check = adw::ActionRow::builder()
+                .title("Check now")
+                .subtitle("Ask GNOME Shell to look for extension updates")
+                .build();
+            let check_button = gtk4::Button::with_label("Check");
+            let check_toasts = settings_toasts.clone();
+            check_button.connect_clicked(move |_| {
+                check_toasts.add_toast(adw::Toast::new(
+                    "Use Check for Updates from the application menu",
+                ));
+            });
+            check.add_suffix(&check_button);
+            updates.add(&check);
+            page.add(&updates);
+
+            let safety = adw::PreferencesGroup::builder().title("Safety").build();
+            let safety_row = adw::ActionRow::builder()
+                .title("Pre-install audit")
+                .subtitle("Zip path validation, metadata checks and static JavaScript patterns")
+                .build();
+            safety.add(&safety_row);
+            let rollback_row = adw::ActionRow::builder()
+                .title("Automatic rollback")
+                .subtitle("Watch changed extensions for 90 seconds and restore on error")
+                .build();
+            safety.add(&rollback_row);
+            page.add(&safety);
+
+            let apply = gtk4::Button::with_label("Apply appearance");
+            let apply_font = font_entry.clone();
+            let apply_accent = accent_entry.clone();
+            let apply_toasts = settings_toasts.clone();
+            apply.connect_clicked(move |_| {
+                theme::set_font(&apply_font.text());
+                if !theme::set_accent(&apply_accent.text()) {
+                    apply_toasts
+                        .add_toast(adw::Toast::new("Accent colour must be hex, e.g. #3584e4"));
+                }
+            });
+            let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            box_.append(&page);
+            box_.append(&apply);
+            let dialog = adw::MessageDialog::builder().heading("Settings").build();
+            dialog.set_extra_child(Some(&box_));
+            dialog.set_transient_for(Some(&settings_window));
+            dialog.add_response("close", "Close");
+            dialog.present();
+        })
+        .build()]);
+}
+
 /// Browse extensions.gnome.org and install compatible extensions directly.
 fn build_discover_page(
     shell_version: &str,
@@ -999,7 +1146,7 @@ fn build_discover_page(
                     .subtitle(&subtitle)
                     .build();
                 let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
-                icon.set_pixel_size(24);
+                icon.set_icon_size(gtk4::IconSize::Large);
                 row.add_prefix(&icon);
                 if let Some(url) = EgoClient::asset_url(&extension.screenshot)
                     && let Some(image) = asset_image(&ego, &url, 220)
@@ -1179,103 +1326,119 @@ fn build_discover_page(
     container.upcast()
 }
 
-fn add_developer_action(
-    app: &adw::Application,
+fn show_developer_dialog(
     window: &adw::ApplicationWindow,
     toasts: &adw::ToastOverlay,
     shell: Option<&ShellClient>,
     refresh_installed: &Rc<dyn Fn()>,
 ) {
-    let install_window = window.clone();
-    let install_toasts = toasts.clone();
-    let install_client = shell.cloned().map(Rc::new);
-    let install_refresh = refresh_installed.clone();
-    app.add_action_entries([gio::ActionEntry::builder("developer")
-        .activate(move |_, _, _| {
-            let drop = gtk4::DropTarget::new(
-                gtk4::gdk::FileList::static_type(),
-                gtk4::gdk::DragAction::COPY,
-            );
-            let drop_toasts = install_toasts.clone();
-            let drop_client = install_client.clone();
-            let drop_refresh = install_refresh.clone();
-            drop.connect_drop(move |_, value, _, _| {
-                let mut installed = false;
-                if let Ok(file) = value.get::<gio::File>() {
-                    install_local_file(
-                        &file,
-                        &drop_toasts,
-                        drop_client.as_deref(),
-                        &drop_refresh,
-                    );
-                    installed = true;
-                } else if let Ok(files) = value.get::<gtk4::gdk::FileList>() {
-                    for file in files.files() {
-                        install_local_file(
-                            &file,
-                            &drop_toasts,
-                            drop_client.as_deref(),
-                            &drop_refresh,
-                        );
-                        installed = true;
-                    }
-                }
-                installed
-            });
-
-            let drop_area = gtk4::Label::builder()
-                .label("Drop a folder or .zip extension here")
-                .margin_top(32)
-                .margin_bottom(32)
-                .margin_start(32)
-                .margin_end(32)
-                .build();
-            drop_area.add_controller(drop);
-
-            let pick = gtk4::Button::with_label("Choose folder or zip…");
-            let pick_toasts = install_toasts.clone();
-            let pick_client = install_client.clone();
-            let pick_refresh = install_refresh.clone();
-            let pick_parent = install_window.clone();
-            pick.connect_clicked(move |_| {
-                let dialog = gtk4::FileDialog::builder()
-                    .title("Select an extension folder or .shell-extension.zip")
-                    .build();
-                let toasts = pick_toasts.clone();
-                let client = pick_client.clone();
-                let refresh = pick_refresh.clone();
-                let parent = pick_parent.clone();
-                dialog.open(Some(&parent), gio::Cancellable::NONE, move |result| {
-                    if let Ok(file) = result {
-                        install_local_file(&file, &toasts, client.as_deref(), &refresh);
-                    }
-                });
-            });
-
-            let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-            box_.set_margin_top(12);
-            box_.set_margin_bottom(12);
-            box_.set_margin_start(12);
-            box_.set_margin_end(12);
-            box_.append(&drop_area);
-            box_.append(&pick);
-
-            let dialog = adw::MessageDialog::builder()
-                .heading("Developer — install local extension")
-                .body("Drop a folder or a .shell-extension.zip here, or choose one. The extension is installed directly into your GNOME Shell extensions directory and reloaded.")
-                .transient_for(&install_window)
-                .build();
-            dialog.set_extra_child(Some(&box_));
-            dialog.add_response("close", "Close");
-            if std::env::var("GEXTENSION_MANAGER_OPEN_DEVELOPER").as_deref() == Ok("1") {
-                dialog.present();
+    let drop = gtk4::DropTarget::new(
+        gtk4::gdk::FileList::static_type(),
+        gtk4::gdk::DragAction::COPY,
+    );
+    let drop_toasts = toasts.clone();
+    let drop_client = shell.cloned().map(Rc::new);
+    let drop_refresh = refresh_installed.clone();
+    drop.connect_drop(move |_, value, _, _| {
+        let mut installed = false;
+        if let Ok(file) = value.get::<gio::File>() {
+            install_local_file(&file, &drop_toasts, drop_client.as_deref(), &drop_refresh);
+            installed = true;
+        } else if let Ok(files) = value.get::<gtk4::gdk::FileList>() {
+            for file in files.files() {
+                install_local_file(&file, &drop_toasts, drop_client.as_deref(), &drop_refresh);
+                installed = true;
             }
+        }
+        installed
+    });
+
+    let drop_area = gtk4::Label::builder()
+        .label("Drop a folder or .zip extension here")
+        .margin_top(32)
+        .margin_bottom(32)
+        .margin_start(32)
+        .margin_end(32)
+        .build();
+    drop_area.add_controller(drop);
+
+    let pick = gtk4::Button::with_label("Choose folder or zip…");
+    let pick_toasts = toasts.clone();
+    let pick_client = shell.cloned().map(Rc::new);
+    let pick_refresh = refresh_installed.clone();
+    let pick_parent = window.clone();
+    pick.connect_clicked(move |_| {
+        let dialog = gtk4::FileDialog::builder()
+            .title("Select an extension folder or .shell-extension.zip")
+            .build();
+        let toasts = pick_toasts.clone();
+        let client = pick_client.clone();
+        let refresh = pick_refresh.clone();
+        let parent = pick_parent.clone();
+        dialog.open(Some(&parent), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result {
+                install_local_file(&file, &toasts, client.as_deref(), &refresh);
+            }
+        });
+    });
+
+    let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    box_.set_margin_top(12);
+    box_.set_margin_bottom(12);
+    box_.set_margin_start(12);
+    box_.set_margin_end(12);
+    box_.append(&drop_area);
+    box_.append(&pick);
+
+    let dialog = adw::MessageDialog::builder()
+        .heading("Developer — install local extension")
+        .body("Drop a folder or a .shell-extension.zip here, or choose one. The extension is installed directly into your GNOME Shell extensions directory and reloaded.")
+        .transient_for(window)
+        .build();
+    dialog.set_extra_child(Some(&box_));
+    dialog.add_response("close", "Close");
+    dialog.present();
+}
+
+fn add_developer_action(
+    window: &adw::ApplicationWindow,
+    toasts: &adw::ToastOverlay,
+    shell: Option<&ShellClient>,
+    refresh_installed: &Rc<dyn Fn()>,
+) {
+    let dialog_window = window.clone();
+    let dialog_toasts = toasts.clone();
+    let dialog_shell = shell.cloned().map(Rc::new);
+    let dialog_refresh = refresh_installed.clone();
+    window.add_action_entries([gio::ActionEntry::builder("developer")
+        .activate(move |_, _, _| {
+            show_developer_dialog(
+                &dialog_window,
+                &dialog_toasts,
+                dialog_shell.as_deref(),
+                &dialog_refresh,
+            );
         })
         .build()]);
     if std::env::var("GEXTENSION_MANAGER_OPEN_DEVELOPER").as_deref() == Ok("1") {
-        let action = app.clone();
+        let open_window = window.clone();
+        let open_toasts = toasts.clone();
+        let open_shell = shell.cloned().map(Rc::new);
+        let open_refresh = refresh_installed.clone();
         glib::timeout_add_seconds_local(1, move || {
-            action.activate_action("developer", None);
+            show_developer_dialog(
+                &open_window,
+                &open_toasts,
+                open_shell.as_deref(),
+                &open_refresh,
+            );
+            glib::ControlFlow::Break
+        });
+    }
+    if std::env::var("GEXTENSION_MANAGER_OPEN_SETTINGS").as_deref() == Ok("1") {
+        let app_for_settings = window.application().unwrap();
+        glib::timeout_add_seconds_local(1, move || {
+            app_for_settings.activate_action("settings", None);
             glib::ControlFlow::Break
         });
     }

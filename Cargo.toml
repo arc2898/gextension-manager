@@ -1,6 +1,6 @@
 [package]
 name = "gextension-manager"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "A native GNOME application for discovering, auditing, and managing GNOME Shell extensions"
 license = "GPL-3.0-or-later"

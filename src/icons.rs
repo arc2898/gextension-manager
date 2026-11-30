@@ -13,18 +13,18 @@ pub fn symbolic_icon(name: &str) -> &'static str {
         hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
     }
     const ICONS: [&str; 12] = [
-        "extension-symbolic",
-        "application-x-addon-symbolic",
-        "applications-utilities-symbolic",
-        "preferences-system-symbolic",
-        "utilities-terminal-symbolic",
-        "weather-clear-symbolic",
-        "folder-symbolic",
-        "audio-speakers-symbolic",
-        "accessories-calculator-symbolic",
-        "system-run-symbolic",
-        "document-properties-symbolic",
-        "network-workgroup-symbolic",
+        "application-x-addon",
+        "applications-utilities",
+        "preferences-system",
+        "utilities-terminal",
+        "weather-clear",
+        "folder",
+        "audio-speakers",
+        "accessories-calculator",
+        "system-run",
+        "document-properties",
+        "network-workgroup",
+        "applications-games",
     ];
     ICONS[(hash as usize) % ICONS.len()]
 }
