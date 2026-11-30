@@ -96,6 +96,7 @@ struct Cached {
 pub struct EgoClient {
     http: Client,
     cache: RefCell<HashMap<String, Cached>>,
+    info_cache: RefCell<HashMap<String, RemoteExtension>>,
 }
 
 impl EgoClient {
@@ -108,11 +109,23 @@ impl EgoClient {
         Ok(Self {
             http,
             cache: RefCell::new(HashMap::new()),
+            info_cache: RefCell::new(HashMap::new()),
         })
     }
 
     /// Search the extension site, filtered for the running Shell version.
+    #[allow(dead_code)] // convenience wrapper used by external tools/tests
     pub fn search(&self, query: &str, shell_version: &str) -> Result<Vec<RemoteExtension>> {
+        self.search_page(query, shell_version, 1)
+    }
+
+    /// Search a specific results page (1-based) for "Load More".
+    pub fn search_page(
+        &self,
+        query: &str,
+        shell_version: &str,
+        page: u32,
+    ) -> Result<Vec<RemoteExtension>> {
         let mut url = reqwest::Url::parse(&format!("{API}/extension-query/"))
             .context("invalid extensions.gnome.org URL")?;
         {
@@ -121,7 +134,7 @@ impl EgoClient {
             if !shell_version.is_empty() {
                 pairs.append_pair("shell_version", shell_version);
             }
-            pairs.append_pair("page", "1");
+            pairs.append_pair("page", &page.to_string());
         }
 
         let key = url.to_string();
@@ -154,6 +167,16 @@ impl EgoClient {
     /// Fetch the most popular extensions for the running Shell version.
     /// Used as the "top repositories" list before the user searches.
     pub fn top(&self, shell_version: &str, limit: usize) -> Result<Vec<RemoteExtension>> {
+        self.top_page(shell_version, 1, limit)
+    }
+
+    /// Fetch a page of the most popular extensions.
+    pub fn top_page(
+        &self,
+        shell_version: &str,
+        page: u32,
+        limit: usize,
+    ) -> Result<Vec<RemoteExtension>> {
         let mut url = reqwest::Url::parse(&format!("{API}/extension-query/"))
             .context("invalid extensions.gnome.org URL")?;
         {
@@ -162,7 +185,7 @@ impl EgoClient {
                 pairs.append_pair("shell_version", shell_version);
             }
             pairs.append_pair("sort", "downloads");
-            pairs.append_pair("page", "1");
+            pairs.append_pair("page", &page.to_string());
         }
         let response: QueryResponse = self
             .http
@@ -178,6 +201,9 @@ impl EgoClient {
 
     /// Look up one extension by UUID for update checks.
     pub fn info(&self, uuid: &str, shell_version: &str) -> Result<RemoteExtension> {
+        if let Some(cached) = self.info_cache.borrow().get(uuid) {
+            return Ok(cached.clone());
+        }
         let mut url = reqwest::Url::parse(&format!("{API}/extension-info/"))
             .context("invalid extensions.gnome.org URL")?;
         {
@@ -187,14 +213,19 @@ impl EgoClient {
                 pairs.append_pair("shell_version", shell_version);
             }
         }
-        self.http
+        let info: RemoteExtension = self
+            .http
             .get(url)
             .send()
             .context("extension info request failed")?
             .error_for_status()
             .context("extension info request was rejected")?
             .json()
-            .context("cannot parse extension info")
+            .context("cannot parse extension info")?;
+        self.info_cache
+            .borrow_mut()
+            .insert(uuid.to_string(), info.clone());
+        Ok(info)
     }
 
     /// Resolve an EGO asset path (icon or screenshot) to a full URL.

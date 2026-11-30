@@ -30,6 +30,11 @@ use shell::{ExtensionState, ShellClient};
 
 const APP_ID: &str = "io.github.arc2898.GextensionManager";
 
+struct InstalledRow {
+    row: adw::ExpanderRow,
+    switch: gtk4::Switch,
+}
+
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
@@ -42,6 +47,7 @@ fn build_ui(app: &adw::Application) {
     let auto_update = Rc::new(Cell::new(true));
     let translucent = Rc::new(Cell::new(false));
     let shell = ShellClient::connect().ok().map(Rc::new);
+    let ego = EgoClient::new().ok().map(Rc::new);
     let shell_version = shell
         .as_ref()
         .and_then(|client| client.shell_version().ok())
@@ -70,6 +76,7 @@ fn build_ui(app: &adw::Application) {
         let rows = installed_rows.clone();
         let journal = journal.clone();
         let shell = shell.clone();
+        let ego = ego.clone();
         let switches = installed_switches.clone();
         let syncing = syncing.clone();
         move || {
@@ -79,6 +86,7 @@ fn build_ui(app: &adw::Application) {
                 &rows,
                 &journal,
                 shell.clone(),
+                ego.clone(),
                 &switches,
                 &syncing,
             )
@@ -109,8 +117,8 @@ fn build_ui(app: &adw::Application) {
         for extension in extensions {
             if let Some(row) = sync_switches.borrow().get(&extension.uuid) {
                 let active = extension.state == ExtensionState::Active;
-                if row.is_active() != active {
-                    row.set_active(active);
+                if row.switch.is_active() != active {
+                    row.switch.set_active(active);
                 }
                 let mut subtitle = extension.state.label().to_string();
                 if let Some(version) = extension.version {
@@ -124,7 +132,7 @@ fn build_ui(app: &adw::Application) {
                 {
                     subtitle.push_str(&format!(" — {error}"));
                 }
-                row.set_subtitle(&subtitle);
+                row.row.set_subtitle(&subtitle);
             }
         }
         syncing_flag.set(false);
@@ -296,13 +304,19 @@ fn add_row(
 /// Populate the Installed view from GNOME Shell's D-Bus API. When the Shell is
 /// not running (for example inside a build container), show a clear message
 /// instead of an empty, misleading list.
+fn sort_installed(extensions: &mut [shell::InstalledExtension]) {
+    extensions.sort_by_key(|extension| extension.name.to_lowercase());
+}
+
+#[allow(clippy::too_many_arguments)]
 fn load_installed(
     group: &adw::PreferencesGroup,
     toasts: &adw::ToastOverlay,
     rows: &RefCell<Vec<gtk4::Widget>>,
     journal: &Rc<RefCell<Journal>>,
     shell: Option<Rc<ShellClient>>,
-    switches: &Rc<RefCell<HashMap<String, adw::SwitchRow>>>,
+    ego: Option<Rc<EgoClient>>,
+    switches: &Rc<RefCell<HashMap<String, InstalledRow>>>,
     syncing: &Rc<Cell<bool>>,
 ) {
     clear_rows(group, rows);
@@ -321,7 +335,7 @@ fn load_installed(
         return;
     };
 
-    let extensions = match client.list() {
+    let mut extensions = match client.list() {
         Ok(extensions) => extensions,
         Err(err) => {
             add_row(
@@ -348,6 +362,8 @@ fn load_installed(
         return;
     }
 
+    sort_installed(&mut extensions);
+
     for extension in extensions {
         let mut subtitle = extension.state.label().to_string();
         if extension.state == ExtensionState::Error
@@ -363,28 +379,42 @@ fn load_installed(
             subtitle.push_str(" · system extension");
         }
 
-        let row = adw::SwitchRow::builder()
+        let row = adw::ExpanderRow::builder()
             .title(&extension.name)
             .subtitle(&subtitle)
-            .active(extension.state == ExtensionState::Active)
             .build();
         if !extension.description.is_empty() {
             row.set_tooltip_text(Some(&extension.description));
         }
+        if let Some(ego) = &ego
+            && let Ok(remote) = ego.info(&extension.uuid, "")
+            && let Some(url) = EgoClient::asset_url(&remote.icon)
+            && let Some(image) = asset_image(ego, &url, 32)
+        {
+            row.add_prefix(&image);
+        }
+        let switch = gtk4::Switch::new();
+        switch.set_active(extension.state == ExtensionState::Active);
+        switch.set_valign(gtk4::Align::Center);
+        row.add_suffix(&switch);
 
         let switch_client = client.clone();
         let switch_uuid = extension.uuid.clone();
         let switch_toasts = toasts.clone();
         let switch_journal = journal.clone();
         let switch_syncing = syncing.clone();
-        switches
-            .borrow_mut()
-            .insert(extension.uuid.clone(), row.clone());
-        row.connect_active_notify(move |row| {
+        switches.borrow_mut().insert(
+            extension.uuid.clone(),
+            InstalledRow {
+                row: row.clone(),
+                switch: switch.clone(),
+            },
+        );
+        switch.connect_active_notify(move |switch| {
             if switch_syncing.get() {
                 return;
             }
-            let enabled = row.is_active();
+            let enabled = switch.is_active();
             if enabled {
                 begin_change(
                     &switch_journal,
@@ -483,6 +513,7 @@ fn load_installed(
             let remove_toasts = toasts.clone();
             let remove_rows = rows.clone();
             let remove_journal = journal.clone();
+            let remove_ego = ego.clone();
             let remove_switches = switches.clone();
             let remove_syncing = syncing.clone();
             remove.connect_clicked(move |_| {
@@ -499,6 +530,7 @@ fn load_installed(
                 let dialog_toasts = remove_toasts.clone();
                 let dialog_rows = remove_rows.clone();
                 let dialog_journal = remove_journal.clone();
+                let dialog_ego = remove_ego.clone();
                 let dialog_switches = remove_switches.clone();
                 let dialog_syncing = remove_syncing.clone();
                 let dialog_client_for_reload = dialog_client.clone();
@@ -514,6 +546,7 @@ fn load_installed(
                                     &dialog_rows,
                                     &dialog_journal,
                                     Some(dialog_client_for_reload.clone()),
+                                    dialog_ego.clone(),
                                     &dialog_switches,
                                     &dialog_syncing,
                                 );
@@ -530,42 +563,46 @@ fn load_installed(
             row.add_suffix(&remove);
         }
 
-        add_row(group, rows, &row);
+        let uuid_row = adw::ActionRow::builder().title("UUID").build();
+        let uuid_label = gtk4::Label::builder()
+            .label(&extension.uuid)
+            .selectable(true)
+            .wrap(true)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        uuid_row.add_suffix(&uuid_label);
+        row.add_row(&uuid_row);
 
-        if !extension.description.is_empty() || !extension.path.is_empty() {
-            let details = adw::ExpanderRow::builder()
-                .title("Details")
-                .subtitle(&extension.uuid)
+        if !extension.description.is_empty() {
+            let label = gtk4::Label::builder()
+                .label(&extension.description)
+                .wrap(true)
+                .xalign(0.0)
+                .margin_top(6)
+                .margin_bottom(6)
+                .hexpand(true)
                 .build();
-            if !extension.description.is_empty() {
-                let label = gtk4::Label::builder()
-                    .label(&extension.description)
-                    .wrap(true)
-                    .xalign(0.0)
-                    .margin_top(6)
-                    .margin_bottom(6)
-                    .hexpand(true)
-                    .build();
-                let details_row = adw::ActionRow::new();
-                details_row.add_suffix(&label);
-                details.add_row(&details_row);
-            }
-            if !extension.path.is_empty() {
-                let label = gtk4::Label::builder()
-                    .label(&extension.path)
-                    .selectable(true)
-                    .wrap(true)
-                    .xalign(0.0)
-                    .margin_top(6)
-                    .margin_bottom(6)
-                    .hexpand(true)
-                    .build();
-                let details_row = adw::ActionRow::builder().title("Installed at").build();
-                details_row.add_suffix(&label);
-                details.add_row(&details_row);
-            }
-            add_row(group, rows, &details);
+            let details_row = adw::ActionRow::new();
+            details_row.add_suffix(&label);
+            row.add_row(&details_row);
         }
+        if !extension.path.is_empty() {
+            let label = gtk4::Label::builder()
+                .label(&extension.path)
+                .selectable(true)
+                .wrap(true)
+                .xalign(0.0)
+                .margin_top(6)
+                .margin_bottom(6)
+                .hexpand(true)
+                .build();
+            let details_row = adw::ActionRow::builder().title("Installed at").build();
+            details_row.add_suffix(&label);
+            row.add_row(&details_row);
+        }
+
+        add_row(group, rows, &row);
     }
 }
 
@@ -862,23 +899,43 @@ fn build_discover_page(
         search.set_text(&query);
     }
 
+    let page_size = std::env::var("GEXTENSION_MANAGER_PAGE_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(12);
     let result_rows = Rc::new(RefCell::new(Vec::new()));
-    let run_search: Rc<dyn Fn()> = Rc::new({
+    let accumulated = Rc::new(RefCell::new(Vec::new()));
+    let current_page = Rc::new(Cell::new(1u32));
+    let load_more = gtk4::Button::with_label("Load More");
+    let load_more_row = adw::ActionRow::builder()
+        .title("More extensions")
+        .subtitle("Fetch the next page from extensions.gnome.org")
+        .build();
+    load_more_row.add_suffix(&load_more);
+
+    let run_search: Rc<dyn Fn(u32, bool)> = Rc::new({
         let search = search.clone();
         let results = results.clone();
         let ego = ego.clone();
         let shell = shell.clone();
         let toasts = toasts.clone();
         let rows = result_rows.clone();
+        let accumulated = accumulated.clone();
+        let current_page = current_page.clone();
+        let load_more_row = load_more_row.clone();
         let journal = journal.clone();
         let refresh_installed = refresh_installed.clone();
         let shell_version = shell_version.to_string();
-        move || {
+        move |page: u32, append: bool| {
+            if !append {
+                accumulated.borrow_mut().clear();
+            }
+            current_page.set(page);
             clear_rows(&results, &rows);
             let query = search.text().to_string();
             let extensions: Vec<ego::RemoteExtension> = if query.trim().is_empty() {
                 results.set_title("Top repositories by downloads");
-                match ego.top(&shell_version, 12) {
+                match ego.top_page(&shell_version, page, page_size) {
                     Ok(extensions) => extensions,
                     Err(err) => {
                         eprintln!("top extensions request failed: {err}");
@@ -888,7 +945,7 @@ fn build_discover_page(
                 }
             } else {
                 results.set_title("Search results");
-                let mut found = match ego.search(&query, &shell_version) {
+                let mut found = match ego.search_page(&query, &shell_version, page) {
                     Ok(extensions) => extensions,
                     Err(err) => {
                         eprintln!("search request failed: {err}");
@@ -901,7 +958,7 @@ fn build_discover_page(
                     // The remote site has no useful match; try a local fuzzy
                     // match over the most popular extensions so typos still
                     // return similar suggestions.
-                    let mut candidates = ego.top(&shell_version, 60).unwrap_or_default();
+                    let mut candidates = ego.top(&shell_version, page_size * 5).unwrap_or_default();
                     fuzzy::sort_by_score(&query, &mut candidates, |extension| &extension.name);
                     candidates.into_iter().take(12).collect()
                 } else {
@@ -913,11 +970,11 @@ fn build_discover_page(
                 .and_then(|client| client.list().ok())
                 .map(|list| list.into_iter().map(|item| item.uuid).collect())
                 .unwrap_or_default();
-            let extensions: Vec<_> = extensions
+            let new_results: Vec<_> = extensions
                 .into_iter()
                 .filter(|extension| !installed_uuids.contains(&extension.uuid))
                 .collect();
-            if extensions.is_empty() {
+            if !append && new_results.is_empty() {
                 add_row(
                     &results,
                     &rows,
@@ -927,8 +984,14 @@ fn build_discover_page(
                 );
                 return;
             }
+            accumulated.borrow_mut().extend(new_results);
 
-            for extension in extensions {
+            let all_results = accumulated.borrow().clone();
+            if all_results.is_empty() {
+                return;
+            }
+
+            for extension in all_results {
                 let compatibility = compat::check(&shell_version, &extension.supported_versions());
                 let subtitle = format!(
                     "by {} · {} downloads",
@@ -1101,14 +1164,21 @@ fn build_discover_page(
                 }
                 add_row(&results, &rows, &row);
             }
+            add_row(&results, &rows, &load_more_row);
         }
     });
 
     let search_activate = run_search.clone();
-    search.connect_activate(move |_| search_activate());
+    search.connect_activate(move |_| search_activate(1, false));
     let search_clicked = run_search.clone();
-    button.connect_clicked(move |_| search_clicked());
-    run_search();
+    button.connect_clicked(move |_| search_clicked(1, false));
+    let more_search = run_search.clone();
+    let more_page = current_page.clone();
+    load_more.connect_clicked(move |_| {
+        let next = more_page.get() + 1;
+        more_search(next, true);
+    });
+    run_search(1, false);
 
     container.upcast()
 }
@@ -1433,6 +1503,31 @@ fn add_theme_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_extensions_are_sorted_alphabetically() {
+        fn item(name: &str) -> shell::InstalledExtension {
+            shell::InstalledExtension {
+                uuid: format!("{name}@example.org"),
+                name: name.to_string(),
+                description: String::new(),
+                state: ExtensionState::Inactive,
+                is_system: false,
+                version: None,
+                path: String::new(),
+                error: None,
+                has_prefs: false,
+            }
+        }
+        let mut list = vec![item("Zebra"), item("alpha"), item("Middle")];
+        sort_installed(&mut list);
+        assert_eq!(
+            list.iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "Middle", "Zebra"]
+        );
+    }
 
     #[test]
     fn app_id_is_reverse_dns() {
