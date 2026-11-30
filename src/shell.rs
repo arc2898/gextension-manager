@@ -245,10 +245,6 @@ fn get_string(info: &HashMap<String, OwnedVariant>, key: &str) -> Option<String>
         .map(str::to_string)
 }
 
-fn get_i64(info: &HashMap<String, OwnedVariant>, key: &str) -> Option<i64> {
-    info.get(key).and_then(|v| i64::try_from(v).ok())
-}
-
 fn get_f64(info: &HashMap<String, OwnedVariant>, key: &str) -> Option<f64> {
     info.get(key).and_then(|v| f64::try_from(v).ok())
 }
@@ -261,9 +257,10 @@ fn parse(uuid: String, info: HashMap<String, OwnedVariant>) -> InstalledExtensio
     InstalledExtension {
         name: get_string(&info, "name").unwrap_or_else(|| uuid.clone()),
         description: get_string(&info, "description").unwrap_or_default(),
-        state: ExtensionState::from(get_i64(&info, "state").unwrap_or(0) as i32),
+        // GNOME Shell exposes state/version as doubles (`d`), not integers.
+        state: ExtensionState::from(get_f64(&info, "state").unwrap_or(0.0) as i32),
         is_system: get_f64(&info, "type").unwrap_or(0.0) < 1.5,
-        version: get_i64(&info, "version"),
+        version: get_f64(&info, "version").map(|version| version as i64),
         path: get_string(&info, "path").unwrap_or_default(),
         error: get_string(&info, "error"),
         has_prefs: get_bool(&info, "hasPrefs").unwrap_or(false),
@@ -275,7 +272,7 @@ fn parse(uuid: String, info: HashMap<String, OwnedVariant>) -> InstalledExtensio
 mod tests {
     use super::*;
 
-    fn extension(state: i64, type_: f64, name: &str) -> InstalledExtension {
+    fn extension(state: f64, type_: f64, name: &str) -> InstalledExtension {
         let mut info = HashMap::new();
         info.insert(
             "name".to_string(),
@@ -286,8 +283,8 @@ mod tests {
             OwnedVariant::from(zbus::Str::from("A test")),
         );
         info.insert("state".to_string(), OwnedVariant::from(state));
+        info.insert("version".to_string(), OwnedVariant::from(7.0_f64));
         info.insert("type".to_string(), OwnedVariant::from(type_));
-        info.insert("version".to_string(), OwnedVariant::from(7_i64));
         info.insert(
             "path".to_string(),
             OwnedVariant::from(zbus::Str::from("/tmp/test@example.org")),
@@ -298,7 +295,7 @@ mod tests {
 
     #[test]
     fn parses_user_extension() {
-        let ext = extension(1, 2.0, "Test");
+        let ext = extension(1.0, 2.0, "Test");
         assert_eq!(ext.name, "Test");
         assert_eq!(ext.state, ExtensionState::Active);
         assert!(!ext.is_system);
@@ -308,7 +305,7 @@ mod tests {
 
     #[test]
     fn parses_system_extension_in_error_state() {
-        let ext = extension(3, 1.0, "System Test");
+        let ext = extension(3.0, 1.0, "System Test");
         assert!(ext.is_system);
         assert_eq!(ext.state, ExtensionState::Error);
         assert_eq!(ExtensionState::Error.label(), "Error");

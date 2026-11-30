@@ -112,7 +112,7 @@ fn build_ui(app: &adw::Application) {
                 if row.is_active() != active {
                     row.set_active(active);
                 }
-                let mut subtitle = format!("{} · {}", extension.uuid, extension.state.label());
+                let mut subtitle = extension.state.label().to_string();
                 if let Some(version) = extension.version {
                     subtitle.push_str(&format!(" · v{version}"));
                 }
@@ -161,6 +161,14 @@ fn build_ui(app: &adw::Application) {
         Some("app.translucent"),
     ));
     menu.append_item(&gio::MenuItem::new(
+        Some("Custom Font…"),
+        Some("app.custom-font"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
+        Some("Accent Colour…"),
+        Some("app.accent-color"),
+    ));
+    menu.append_item(&gio::MenuItem::new(
         Some("Follow System Theme"),
         Some("app.theme-system"),
     ));
@@ -179,7 +187,13 @@ fn build_ui(app: &adw::Application) {
     header.pack_end(&menu_button);
 
     let update_ego = EgoClient::new().ok().map(Rc::new);
-    let discover = build_discover_page(&shell_version, &toasts, &journal, shell.as_deref());
+    let discover = build_discover_page(
+        &shell_version,
+        &toasts,
+        &journal,
+        shell.as_deref(),
+        refresh_list.clone(),
+    );
     let developer = build_developer_page(&shell_version, &toasts, shell.as_deref());
 
     let view_stack = adw::ViewStack::new();
@@ -216,6 +230,12 @@ fn build_ui(app: &adw::Application) {
     window.set_size_request(900, 640);
 
     theme::apply_user_theme();
+    if let Ok(font) = std::env::var("GEXTENSION_MANAGER_FONT") {
+        theme::set_font(&font);
+    }
+    if let Ok(accent) = std::env::var("GEXTENSION_MANAGER_ACCENT") {
+        theme::set_accent(&accent);
+    }
     if std::env::var("GEXTENSION_MANAGER_TRANSLUCENT").as_deref() == Ok("1") {
         translucent.set(true);
         theme::set_translucent(&window, true);
@@ -329,7 +349,7 @@ fn load_installed(
     }
 
     for extension in extensions {
-        let mut subtitle = format!("{} · {}", extension.uuid, extension.state.label());
+        let mut subtitle = extension.state.label().to_string();
         if extension.state == ExtensionState::Error
             && let Ok(errors) = client.errors(&extension.uuid)
             && let Some(error) = errors.first().or(extension.error.as_ref())
@@ -409,7 +429,8 @@ fn load_installed(
         }
 
         if extension.is_system {
-            let info = gtk4::Button::with_label("System extension");
+            let info = gtk4::Button::from_icon_name("dialog-information-symbolic");
+            info.set_tooltip_text(Some("About this system extension"));
             let info_uuid = extension.uuid.clone();
             let info_path = extension.path.clone();
             let info_client = client.clone();
@@ -763,12 +784,40 @@ fn add_update_actions(
     app.add_action(&action);
 }
 
+/// Cache and load an EGO icon/screenshot as a GTK image.
+fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Image> {
+    let cache_home = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    let dir = cache_home.join("gextension-manager/assets");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe: String = url
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = dir.join(safe);
+    if !path.exists() {
+        let bytes = ego.fetch(url).ok()?;
+        std::fs::write(&path, bytes).ok()?;
+    }
+    let image = gtk4::Image::from_file(&path);
+    image.set_pixel_size(pixel_size);
+    Some(image)
+}
+
 /// Browse extensions.gnome.org and install compatible extensions directly.
 fn build_discover_page(
     shell_version: &str,
     toasts: &adw::ToastOverlay,
     journal: &Rc<RefCell<Journal>>,
     shell: Option<&ShellClient>,
+    refresh_installed: Rc<dyn Fn()>,
 ) -> gtk4::Widget {
     let ego = match EgoClient::new() {
         Ok(client) => Rc::new(client),
@@ -822,6 +871,7 @@ fn build_discover_page(
         let toasts = toasts.clone();
         let rows = result_rows.clone();
         let journal = journal.clone();
+        let refresh_installed = refresh_installed.clone();
         let shell_version = shell_version.to_string();
         move || {
             clear_rows(&results, &rows);
@@ -858,6 +908,15 @@ fn build_discover_page(
                     found
                 }
             };
+            let installed_uuids: HashSet<String> = shell
+                .as_ref()
+                .and_then(|client| client.list().ok())
+                .map(|list| list.into_iter().map(|item| item.uuid).collect())
+                .unwrap_or_default();
+            let extensions: Vec<_> = extensions
+                .into_iter()
+                .filter(|extension| !installed_uuids.contains(&extension.uuid))
+                .collect();
             if extensions.is_empty() {
                 add_row(
                     &results,
@@ -879,6 +938,18 @@ fn build_discover_page(
                     .title(&extension.name)
                     .subtitle(&subtitle)
                     .build();
+                if let Some(url) = EgoClient::asset_url(&extension.icon)
+                    && let Some(image) = asset_image(&ego, &url, 32)
+                {
+                    row.add_prefix(&image);
+                }
+                if let Some(url) = EgoClient::asset_url(&extension.screenshot)
+                    && let Some(image) = asset_image(&ego, &url, 220)
+                {
+                    let image_row = adw::ActionRow::new();
+                    image_row.add_suffix(&image);
+                    row.add_row(&image_row);
+                }
                 if !extension.description.is_empty() {
                     let description = gtk4::Label::builder()
                         .label(&extension.description)
@@ -909,6 +980,7 @@ fn build_discover_page(
                     let install_toasts = toasts.clone();
                     let install_ego = ego.clone();
                     let install_journal = journal.clone();
+                    let install_refresh = refresh_installed.clone();
                     let install_version = shell_version.clone();
                     let install_source = extension.url.clone();
                     install.connect_clicked(move |_| {
@@ -980,12 +1052,25 @@ fn build_discover_page(
                         let dialog_uuid = install_uuid.clone();
                         let dialog_toasts = install_toasts.clone();
                         let dialog_journal = install_journal.clone();
+                        let dialog_refresh = install_refresh.clone();
                         dialog.connect_response(None, move |_, response| {
                             if response != "install" {
                                 return;
                             }
                             match dialog_client.install_remote(&dialog_uuid) {
-                                Ok(_) => {
+                                Ok(result) => {
+                                    // GNOME Shell returns a status string; verify the
+                                    // extension actually exists before reporting success.
+                                    let installed = dialog_client
+                                        .info(&dialog_uuid)
+                                        .map(|info| !info.path.is_empty())
+                                        .unwrap_or(false);
+                                    if !installed {
+                                        dialog_toasts.add_toast(adw::Toast::new(&format!(
+                                            "Installation failed: {result}"
+                                        )));
+                                        return;
+                                    }
                                     begin_change(
                                         &dialog_journal,
                                         &dialog_client,
@@ -999,6 +1084,7 @@ fn build_discover_page(
                                         dialog_uuid.clone(),
                                         dialog_toasts.clone(),
                                     );
+                                    dialog_refresh();
                                     dialog_toasts.add_toast(adw::Toast::new(&format!(
                                         "Installed {}",
                                         dialog_uuid
@@ -1261,6 +1347,7 @@ fn add_theme_actions(
     translucent: &Rc<Cell<bool>>,
 ) {
     let gtk_theme_toasts = toasts.clone();
+    let accent_toasts = toasts.clone();
     let theme_window = window.clone();
     let transparency_flag = translucent.clone();
     app.add_action_entries([
@@ -1287,6 +1374,47 @@ fn add_theme_actions(
         gio::ActionEntry::builder("theme-dark")
             .activate(|_, _, _| {
                 adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)
+            })
+            .build(),
+        gio::ActionEntry::builder("custom-font")
+            .activate(|_, _, _| {
+                let entry = gtk4::Entry::builder()
+                    .placeholder_text("Cantarell 11")
+                    .build();
+                let dialog = adw::MessageDialog::builder()
+                    .heading("Custom font")
+                    .body("Font family with an optional point size, for example: Inter 12")
+                    .build();
+                dialog.set_extra_child(Some(&entry));
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("apply", "Apply");
+                let font_entry = entry.clone();
+                dialog.connect_response(None, move |_, response| {
+                    if response == "apply" {
+                        theme::set_font(&font_entry.text());
+                    }
+                });
+                dialog.present();
+            })
+            .build(),
+        gio::ActionEntry::builder("accent-color")
+            .activate(move |_, _, _| {
+                let entry = gtk4::Entry::builder().placeholder_text("#3584e4").build();
+                let dialog = adw::MessageDialog::builder()
+                    .heading("Accent colour")
+                    .body("Enter a hex colour such as #3584e4")
+                    .build();
+                dialog.set_extra_child(Some(&entry));
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("apply", "Apply");
+                let color_entry = entry.clone();
+                let color_toasts = accent_toasts.clone();
+                dialog.connect_response(None, move |_, response| {
+                    if response == "apply" && !theme::set_accent(&color_entry.text()) {
+                        color_toasts.add_toast(adw::Toast::new("Use a hex colour like #3584e4"));
+                    }
+                });
+                dialog.present();
             })
             .build(),
     ]);

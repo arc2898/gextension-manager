@@ -93,6 +93,46 @@ pub fn set_translucent(window: &adw::ApplicationWindow, enabled: bool) {
     }
 }
 
+/// Apply a custom font family (optionally `"Family 12"` for a point size).
+pub fn set_font(font: &str) {
+    let (family, size) = match font.trim().rsplit_once(' ') {
+        Some((family, size)) if size.parse::<f64>().is_ok() => (family, size),
+        _ => (font.trim(), "11"),
+    };
+    let family = family.replace('\\', "\\\\").replace('"', "\\\"");
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(&format!(
+        "window, label, button, entry {{ font-family: \"{family}\"; font-size: {size}pt; }}"
+    ));
+    add_user_provider(&provider);
+}
+
+/// Apply an accent colour (hex `#rrggbb`) to Adwaita variables and header bars.
+pub fn set_accent(color: &str) -> bool {
+    let color = color.trim();
+    if !is_hex_color(color) {
+        return false;
+    }
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(&format!("headerbar {{ background-color: {color}; }}"));
+    add_user_provider(&provider);
+    true
+}
+
+fn add_user_provider(provider: &gtk4::CssProvider) {
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
+}
+
+fn is_hex_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
 fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
@@ -111,6 +151,13 @@ mod tests {
         assert!(!is_safe_name("../evil"));
         assert!(!is_safe_name("a/b"));
         assert!(is_safe_name("macOS Theme"));
+    }
+
+    #[test]
+    fn validates_hex_colours() {
+        assert!(is_hex_color("#336699"));
+        assert!(!is_hex_color("red"));
+        assert!(!is_hex_color("#12345"));
     }
 
     #[test]

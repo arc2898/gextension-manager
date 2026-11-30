@@ -197,6 +197,20 @@ impl EgoClient {
             .context("cannot parse extension info")
     }
 
+    /// Resolve an EGO asset path (icon or screenshot) to a full URL.
+    pub fn asset_url(path: &str) -> Option<String> {
+        if path.is_empty() {
+            return None;
+        }
+        if path.starts_with("https://") || path.starts_with("http://") {
+            return Some(path.to_string());
+        }
+        if path.starts_with('/') {
+            return Some(format!("{API}{path}"));
+        }
+        None
+    }
+
     /// Download an extension bundle into memory for auditing.
     pub fn fetch(&self, url: &str) -> Result<Vec<u8>> {
         Ok(self
@@ -279,6 +293,15 @@ mod tests {
             screenshot: String::new(),
             shell_version_map: map,
         }
+    }
+
+    #[test]
+    fn asset_urls_are_resolved() {
+        assert_eq!(
+            EgoClient::asset_url("/extension-data/icons/icon_1.png"),
+            Some("https://extensions.gnome.org/extension-data/icons/icon_1.png".to_string())
+        );
+        assert_eq!(EgoClient::asset_url(""), None);
     }
 
     #[test]
