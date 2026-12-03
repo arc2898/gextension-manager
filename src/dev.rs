@@ -324,6 +324,9 @@ pub fn read_bundle(data: &[u8]) -> Result<LocalBundle> {
             .by_index(index)
             .with_context(|| format!("cannot read zip entry {index}"))?;
         let name = file.name().context("invalid zip entry name")?.into_owned();
+        if name.ends_with('/') {
+            continue;
+        }
         let path = Path::new(&name);
         if name.starts_with('/')
             || path
@@ -432,7 +435,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> 
     for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "build" || name == ".git" || name.ends_with(".zip") {
+        if name == "build" || name == "dist" || name == ".git" || name.ends_with(".zip") {
             continue;
         }
         let path = entry.path();

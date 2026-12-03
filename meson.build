@@ -1,7 +1,7 @@
 project(
   'gextension-manager',
   'c',
-  version: '0.1.6',
+  version: '0.1.7',
   meson_version: '>= 1.2.0',
 )
 
@@ -15,6 +15,7 @@ gextension_manager = custom_target(
   input: files(
     'Cargo.toml',
     'src/main.rs',
+    'src/lib.rs',
     'src/compat.rs',
     'src/shell.rs',
     'src/ego.rs',
@@ -26,6 +27,7 @@ gextension_manager = custom_target(
     'src/fuzzy.rs',
     'src/theme.rs',
     'src/icons.rs',
+    'tests/dev_install.rs',
   ),
   output: 'gextension-manager',
   command: [

@@ -5,17 +5,17 @@
 // Compatibility logic is exercised by unit tests and wired into the install
 // flow in the next milestone.
 #[allow(dead_code)]
-mod audit;
-mod compat;
-mod dev;
-mod ego;
-mod fuzzy;
-mod icons;
-mod journal;
-mod maintenance;
-mod rollback;
-mod shell;
-mod theme;
+use gextension_manager::audit;
+use gextension_manager::compat;
+use gextension_manager::dev;
+use gextension_manager::ego;
+use gextension_manager::fuzzy;
+use gextension_manager::icons;
+use gextension_manager::journal;
+use gextension_manager::maintenance;
+use gextension_manager::rollback;
+use gextension_manager::shell;
+use gextension_manager::theme;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -389,9 +389,7 @@ fn load_installed(
         if !extension.description.is_empty() {
             row.set_tooltip_text(Some(&extension.description));
         }
-        let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
-        icon.set_icon_size(gtk4::IconSize::Large);
-        row.add_prefix(&icon);
+        row.add_prefix(&remote_icon(&ego, &extension.uuid, &extension.name));
         let switch = gtk4::Switch::new();
         switch.set_active(extension.state == ExtensionState::Active);
         switch.set_valign(gtk4::Align::Center);
@@ -820,6 +818,22 @@ fn add_update_actions(
     app.add_action(&action);
 }
 
+/// Show the real icon published by the extension developer. When EGO has no
+/// icon (or it cannot be fetched), fall back to a themed symbolic icon.
+fn remote_icon(ego: &Option<Rc<EgoClient>>, uuid: &str, name: &str) -> gtk4::Image {
+    if let Some(ego) = ego
+        && let Ok(remote) = ego.info(uuid, "")
+        && let Some(url) = EgoClient::asset_url(&remote.icon)
+        && let Some(image) = asset_image(ego, &url, 32)
+        && image.file().is_some()
+    {
+        return image;
+    }
+    let image = gtk4::Image::from_icon_name(icons::symbolic_icon(name));
+    image.set_icon_size(gtk4::IconSize::Large);
+    image
+}
+
 /// Cache and load an EGO icon/screenshot as a GTK image.
 fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Image> {
     let cache_home = std::env::var_os("XDG_CACHE_HOME")
@@ -1145,9 +1159,11 @@ fn build_discover_page(
                     .title(&extension.name)
                     .subtitle(&subtitle)
                     .build();
-                let icon = gtk4::Image::from_icon_name(icons::symbolic_icon(&extension.name));
-                icon.set_icon_size(gtk4::IconSize::Large);
-                row.add_prefix(&icon);
+                row.add_prefix(&remote_icon(
+                    &Some(ego.clone()),
+                    &extension.uuid,
+                    &extension.name,
+                ));
                 if let Some(url) = EgoClient::asset_url(&extension.screenshot)
                     && let Some(image) = asset_image(&ego, &url, 220)
                     && image.file().is_some()
@@ -1489,9 +1505,8 @@ fn install_local_file(
     match result {
         Ok((uuid, target)) => {
             if let Some(client) = shell {
-                if let Err(err) = client.uninstall(&uuid) {
-                    eprintln!("pre-reload uninstall: {err}");
-                }
+                // The files are already in place — never uninstall here,
+                // that would delete the extension we just installed.
                 if let Err(err) = client.reload(&uuid) {
                     toasts.add_toast(adw::Toast::new(&err.to_string()));
                 }

@@ -23,6 +23,7 @@ extension installers.
 | Feature | Status |
 | --- | --- |
 | GTK 4 / libadwaita UI following system light/dark theme | Implemented |
+| Real developer-published EGO icons with symbolic fallback | Implemented |
 | Optional GTK theme CSS loading + translucent window | Implemented (menu actions, `GTK_THEME` aware) |
 | Fixed minimum window size, expandable wrapped descriptions | Implemented |
 | Installed view with 2-second live sync from GNOME Shell | Implemented |
