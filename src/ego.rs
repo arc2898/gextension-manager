@@ -88,11 +88,13 @@ struct QueryResponse {
     extensions: Vec<RemoteExtension>,
 }
 
+#[derive(Clone)]
 struct Cached {
     at: Instant,
     results: Vec<RemoteExtension>,
 }
 
+#[derive(Clone)]
 pub struct EgoClient {
     http: Client,
     cache: RefCell<HashMap<String, Cached>>,

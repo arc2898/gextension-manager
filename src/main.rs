@@ -145,6 +145,45 @@ fn build_ui(app: &adw::Application) {
         "Gextension Manager",
         "GNOME Shell extensions",
     )));
+    header.set_show_start_title_buttons(false);
+    header.set_show_end_title_buttons(false);
+
+    install_window_control_css();
+
+    let window_ref: Rc<RefCell<Option<adw::ApplicationWindow>>> = Rc::new(RefCell::new(None));
+
+    for (class, action) in [
+        ("gextension-window-close", "close"),
+        ("gextension-window-min", "min"),
+        ("gextension-window-max", "max"),
+    ] {
+        let button = gtk4::Button::new();
+        button.set_size_request(16, 16);
+        button.set_halign(gtk4::Align::Center);
+        button.set_valign(gtk4::Align::Center);
+        button.add_css_class("gextension-window-control");
+        button.add_css_class(class);
+        button.set_tooltip_text(Some(action));
+        let target = window_ref.clone();
+        button.connect_clicked(move |_| {
+            let Some(window) = target.borrow().clone() else {
+                return;
+            };
+            match action {
+                "close" => window.close(),
+                "min" => window.minimize(),
+                "max" => {
+                    if window.is_maximized() {
+                        window.unmaximize();
+                    } else {
+                        window.maximize();
+                    }
+                }
+                _ => {}
+            }
+        });
+        header.pack_start(&button);
+    }
 
     let refresh = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Refresh extension list"));
@@ -209,8 +248,18 @@ fn build_ui(app: &adw::Application) {
         refresh_list.clone(),
     );
     let view_stack = adw::ViewStack::new();
-    view_stack.add_titled(&installed_scroll, Some("installed"), "Installed");
-    view_stack.add_titled(&discover, Some("discover"), "Discover");
+    view_stack.add_titled_with_icon(
+        &installed_scroll,
+        Some("installed"),
+        "Installed",
+        "application-x-addon-symbolic",
+    );
+    view_stack.add_titled_with_icon(
+        &discover,
+        Some("discover"),
+        "Browse",
+        "web-browser-symbolic",
+    );
     if std::env::var("GEXTENSION_MANAGER_TAB").as_deref() == Ok("discover") {
         view_stack.set_visible_child(&discover);
     }
@@ -237,21 +286,10 @@ fn build_ui(app: &adw::Application) {
         .content(&toolbar)
         .build();
     window.set_size_request(900, 640);
+    *window_ref.borrow_mut() = Some(window.clone());
 
-    theme::apply_user_theme();
-    if let Ok(font) = std::env::var("GEXTENSION_MANAGER_FONT") {
-        theme::set_font(&font);
-    }
-    if let Ok(accent) = std::env::var("GEXTENSION_MANAGER_ACCENT") {
-        theme::set_accent(&accent);
-    }
-    if std::env::var("GEXTENSION_MANAGER_TRANSLUCENT").as_deref() == Ok("1") {
-        translucent.set(true);
-        theme::set_translucent(&window, true);
-    }
-
-    add_theme_actions(app, &window, &toasts, &translucent);
-    add_settings_action(app, &window, &toasts, &auto_update, &translucent);
+    // Native GTK/libadwaita theming only — no injected CSS overrides.
+    add_settings_action(app, &window, &toasts, &auto_update);
     add_developer_action(&window, &toasts, shell.as_deref(), &refresh_list);
     add_update_actions(
         app,
@@ -818,24 +856,8 @@ fn add_update_actions(
     app.add_action(&action);
 }
 
-/// Show the real icon published by the extension developer. When EGO has no
-/// icon (or it cannot be fetched), fall back to a themed symbolic icon.
-fn remote_icon(ego: &Option<Rc<EgoClient>>, uuid: &str, name: &str) -> gtk4::Image {
-    if let Some(ego) = ego
-        && let Ok(remote) = ego.info(uuid, "")
-        && let Some(url) = EgoClient::asset_url(&remote.icon)
-        && let Some(image) = asset_image(ego, &url, 32)
-        && image.file().is_some()
-    {
-        return image;
-    }
-    let image = gtk4::Image::from_icon_name(icons::symbolic_icon(name));
-    image.set_icon_size(gtk4::IconSize::Large);
-    image
-}
-
-/// Cache and load an EGO icon/screenshot as a GTK image.
-fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Image> {
+/// Cache an EGO asset and return its local path without touching GTK.
+fn cache_asset(ego: &EgoClient, url: &str) -> Option<PathBuf> {
     let cache_home = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
@@ -856,9 +878,135 @@ fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Imag
         let bytes = ego.fetch(url).ok()?;
         std::fs::write(&path, bytes).ok()?;
     }
+    Some(path)
+}
+
+/// Show a themed icon immediately, then replace it with the developer's real
+/// EGO icon in the background so startup never waits on the network.
+fn remote_icon(ego: &Option<Rc<EgoClient>>, uuid: &str, name: &str) -> gtk4::Image {
+    let image = gtk4::Image::from_icon_name(icons::symbolic_icon(name));
+    image.set_icon_size(gtk4::IconSize::Large);
+    let Some(ego) = ego.clone() else {
+        return image;
+    };
+    let uuid = uuid.to_string();
+    let ego = ego.as_ref().clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let path = ego
+            .info(&uuid, "")
+            .ok()
+            .and_then(|remote| EgoClient::asset_url(&remote.icon))
+            .and_then(|url| cache_asset(&ego, &url));
+        let _ = sender.send(path);
+    });
+    let target = image.clone();
+    glib::timeout_add_local(
+        std::time::Duration::from_millis(50),
+        move || match receiver.try_recv() {
+            Ok(Some(path)) => {
+                target.set_from_file(Some(path));
+                glib::ControlFlow::Break
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        },
+    );
+    image
+}
+
+fn asset_image(ego: &EgoClient, url: &str, pixel_size: i32) -> Option<gtk4::Image> {
+    let path = cache_asset(ego, url)?;
     let image = gtk4::Image::from_file(&path);
     image.set_pixel_size(pixel_size);
     Some(image)
+}
+
+enum FetchResult {
+    Data(Vec<ego::RemoteExtension>),
+    Error(String),
+}
+
+fn fetch_ego_page(
+    ego: EgoClient,
+    query: String,
+    shell_version: String,
+    page: u32,
+    page_size: usize,
+    done: Box<dyn FnOnce(FetchResult) + 'static>,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = if query.trim().is_empty() {
+            ego.top_page(&shell_version, page, page_size)
+                .map_err(|err| err.to_string())
+        } else {
+            match ego.search_page(&query, &shell_version, page) {
+                Ok(mut found) => {
+                    fuzzy::sort_by_score(&query, &mut found, |item| &item.name);
+                    if found.is_empty() {
+                        let mut candidates =
+                            ego.top(&shell_version, page_size * 5).unwrap_or_default();
+                        fuzzy::sort_by_score(&query, &mut candidates, |item| &item.name);
+                        found = candidates.into_iter().take(12).collect();
+                    }
+                    Ok(found)
+                }
+                Err(err) => Err(err.to_string()),
+            }
+        };
+        let _ = sender.send(result);
+    });
+
+    let mut done = Some(done);
+    glib::timeout_add_local(
+        std::time::Duration::from_millis(50),
+        move || match receiver.try_recv() {
+            Ok(Ok(data)) => {
+                if let Some(callback) = done.take() {
+                    callback(FetchResult::Data(data));
+                }
+                glib::ControlFlow::Break
+            }
+            Ok(Err(err)) => {
+                if let Some(callback) = done.take() {
+                    callback(FetchResult::Error(err));
+                }
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(callback) = done.take() {
+                    callback(FetchResult::Error(
+                        "EGO request ended unexpectedly".to_string(),
+                    ));
+                }
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        },
+    );
+}
+
+fn install_window_control_css() {
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(
+        ".gextension-window-control { \
+            min-width: 16px; min-height: 16px; \
+            border-radius: 8px; border: none; padding: 0; \
+            margin: 0 4px; box-shadow: none; outline: none; \
+         } \
+         .gextension-window-close { background-color: #ff5f57; } \
+         .gextension-window-min { background-color: #febc2e; } \
+         .gextension-window-max { background-color: #28c840; } \
+         .gextension-window-control:hover { filter: brightness(1.15); }",
+    );
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_USER,
+        );
+    }
 }
 
 /// Proper preferences page, opened from the application menu.
@@ -867,14 +1015,14 @@ fn add_settings_action(
     window: &adw::ApplicationWindow,
     toasts: &adw::ToastOverlay,
     auto_update: &Rc<Cell<bool>>,
-    translucent: &Rc<Cell<bool>>,
 ) {
     let settings_window = window.clone();
     let settings_toasts = toasts.clone();
     let update_flag = auto_update.clone();
-    let transparency_flag = translucent.clone();
     app.add_action_entries([gio::ActionEntry::builder("settings")
         .activate(move |_, _, _| {
+            let dialog_ref: Rc<RefCell<Option<adw::Dialog>>> = Rc::new(RefCell::new(None));
+            let dialog_clone = dialog_ref.clone();
             let page = adw::PreferencesPage::new();
 
             let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
@@ -1090,240 +1238,261 @@ fn build_discover_page(
             }
             current_page.set(page);
             clear_rows(&results, &rows);
+            add_row(
+                &results,
+                &rows,
+                &adw::ActionRow::builder()
+                    .title("Loading extensions…")
+                    .build(),
+            );
             let query = search.text().to_string();
-            let extensions: Vec<ego::RemoteExtension> = if query.trim().is_empty() {
-                results.set_title("Top repositories by downloads");
-                match ego.top_page(&shell_version, page, page_size) {
-                    Ok(extensions) => extensions,
-                    Err(err) => {
-                        eprintln!("top extensions request failed: {err}");
-                        toasts.add_toast(adw::Toast::new(&err.to_string()));
-                        return;
-                    }
-                }
+            results.set_title(if query.trim().is_empty() {
+                "Top repositories by downloads"
             } else {
-                results.set_title("Search results");
-                let mut found = match ego.search_page(&query, &shell_version, page) {
-                    Ok(extensions) => extensions,
-                    Err(err) => {
-                        eprintln!("search request failed: {err}");
-                        toasts.add_toast(adw::Toast::new(&err.to_string()));
+                "Search results"
+            });
+
+            let done_ego = ego.clone();
+            let done_shell = shell.clone();
+            let done_toasts = toasts.clone();
+            let done_results = results.clone();
+            let done_rows = rows.clone();
+            let done_accumulated = accumulated.clone();
+            let done_load_more = load_more_row.clone();
+            let done_journal = journal.clone();
+            let done_refresh = refresh_installed.clone();
+            let done_version = shell_version.clone();
+
+            fetch_ego_page(
+                ego.as_ref().clone(),
+                query,
+                shell_version.clone(),
+                page,
+                page_size,
+                Box::new(move |result| {
+                    clear_rows(&done_results, &done_rows);
+                    let extensions = match result {
+                        FetchResult::Data(data) => data,
+                        FetchResult::Error(err) => {
+                            eprintln!("EGO request failed: {err}");
+                            done_toasts.add_toast(adw::Toast::new(&err));
+                            return;
+                        }
+                    };
+                    let ego = done_ego;
+                    let shell = done_shell;
+                    let toasts = done_toasts;
+                    let results = done_results;
+                    let rows = done_rows;
+                    let accumulated = done_accumulated;
+                    let load_more_row = done_load_more;
+                    let journal = done_journal;
+                    let refresh_installed = done_refresh;
+                    let shell_version = done_version;
+                    let installed_uuids: HashSet<String> = shell
+                        .as_ref()
+                        .and_then(|client| client.list().ok())
+                        .map(|list| list.into_iter().map(|item| item.uuid).collect())
+                        .unwrap_or_default();
+                    let new_results: Vec<_> = extensions
+                        .into_iter()
+                        .filter(|extension| !installed_uuids.contains(&extension.uuid))
+                        .collect();
+                    if !append && new_results.is_empty() {
+                        add_row(
+                            &results,
+                            &rows,
+                            &adw::ActionRow::builder()
+                                .title("No extensions found")
+                                .build(),
+                        );
                         return;
                     }
-                };
-                fuzzy::sort_by_score(&query, &mut found, |extension| &extension.name);
-                if found.is_empty() {
-                    // The remote site has no useful match; try a local fuzzy
-                    // match over the most popular extensions so typos still
-                    // return similar suggestions.
-                    let mut candidates = ego.top(&shell_version, page_size * 5).unwrap_or_default();
-                    fuzzy::sort_by_score(&query, &mut candidates, |extension| &extension.name);
-                    candidates.into_iter().take(12).collect()
-                } else {
-                    found
-                }
-            };
-            let installed_uuids: HashSet<String> = shell
-                .as_ref()
-                .and_then(|client| client.list().ok())
-                .map(|list| list.into_iter().map(|item| item.uuid).collect())
-                .unwrap_or_default();
-            let new_results: Vec<_> = extensions
-                .into_iter()
-                .filter(|extension| !installed_uuids.contains(&extension.uuid))
-                .collect();
-            if !append && new_results.is_empty() {
-                add_row(
-                    &results,
-                    &rows,
-                    &adw::ActionRow::builder()
-                        .title("No extensions found")
-                        .build(),
-                );
-                return;
-            }
-            accumulated.borrow_mut().extend(new_results);
+                    accumulated.borrow_mut().extend(new_results);
 
-            let all_results = accumulated.borrow().clone();
-            if all_results.is_empty() {
-                return;
-            }
+                    let all_results = accumulated.borrow().clone();
+                    if all_results.is_empty() {
+                        return;
+                    }
 
-            for extension in all_results {
-                let compatibility = compat::check(&shell_version, &extension.supported_versions());
-                let subtitle = format!(
-                    "by {} · {} downloads",
-                    extension.creator, extension.downloads
-                );
-                let row = adw::ExpanderRow::builder()
-                    .title(&extension.name)
-                    .subtitle(&subtitle)
-                    .build();
-                row.add_prefix(&remote_icon(
-                    &Some(ego.clone()),
-                    &extension.uuid,
-                    &extension.name,
-                ));
-                if let Some(url) = EgoClient::asset_url(&extension.screenshot)
-                    && let Some(image) = asset_image(&ego, &url, 220)
-                    && image.file().is_some()
-                {
-                    let image_row = adw::ActionRow::new();
-                    image_row.add_suffix(&image);
-                    row.add_row(&image_row);
-                }
-                if !extension.description.is_empty() {
-                    let description = gtk4::Label::builder()
-                        .label(&extension.description)
-                        .wrap(true)
-                        .xalign(0.0)
-                        .margin_top(6)
-                        .margin_bottom(6)
-                        .hexpand(true)
-                        .build();
-                    let description_row = adw::ActionRow::new();
-                    description_row.add_suffix(&description);
-                    row.add_row(&description_row);
-                }
-                let badge = gtk4::Label::new(Some(match compatibility {
-                    compat::Compatibility::Exact => "Compatible",
-                    compat::Compatibility::SameSeries => "Same series",
-                    compat::Compatibility::Unsupported => "Unsupported",
-                }));
-                row.add_suffix(&badge);
-
-                if compatibility.is_installable()
-                    && let Some(client) = &shell
-                {
-                    let install = gtk4::Button::with_label("Install");
-                    let install_client = client.clone();
-                    let install_uuid = extension.uuid.clone();
-                    let install_extension = extension.clone();
-                    let install_toasts = toasts.clone();
-                    let install_ego = ego.clone();
-                    let install_journal = journal.clone();
-                    let install_refresh = refresh_installed.clone();
-                    let install_version = shell_version.clone();
-                    let install_source = extension.url.clone();
-                    install.connect_clicked(move |_| {
-                        let Some(tag) = install_extension.version_tag_for(&install_version) else {
-                            install_toasts.add_toast(adw::Toast::new(
-                                "No published version matches this Shell",
-                            ));
-                            return;
-                        };
-                        let url = EgoClient::download_url(&install_uuid, tag);
-                        let bundle = match install_ego.fetch(&url) {
-                            Ok(bundle) => bundle,
-                            Err(err) => {
-                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
-                                return;
-                            }
-                        };
-                        let report = match audit::audit(&bundle, &install_version) {
-                            Ok(report) => report,
-                            Err(err) => {
-                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
-                                return;
-                            }
-                        };
-
-                        let status = maintenance::Maintenance::from_days(
-                            install_ego.last_activity_days(&install_source),
+                    for extension in all_results {
+                        let compatibility =
+                            compat::check(&shell_version, &extension.supported_versions());
+                        let subtitle = format!(
+                            "by {} · {} downloads",
+                            extension.creator, extension.downloads
                         );
-                        let mut body = report.summary();
-                        for finding in report.findings.iter().take(6) {
-                            body.push_str(&format!(
-                                "\n[{}] {}",
-                                finding.severity.label(),
-                                finding.message
-                            ));
-                        }
-                        match status.warning() {
-                            Some(warning) => {
-                                body.push_str(&format!("\n[{}] {}", status.label(), warning))
-                            }
-                            None => body.push_str("\n[Maintained] No maintenance warnings."),
-                        }
-                        if report.has_critical() {
-                            body.push_str(
-                                "\n\nCritical issues found - installation is not recommended.",
-                            );
-                        }
-
-                        let dialog = adw::MessageDialog::builder()
-                            .heading("Audit before installing")
-                            .body(&body)
+                        let row = adw::ExpanderRow::builder()
+                            .title(&extension.name)
+                            .subtitle(&subtitle)
                             .build();
-                        dialog.add_response("cancel", "Cancel");
-                        dialog.add_response(
-                            "install",
-                            if report.has_critical() {
-                                "Install anyway"
-                            } else {
-                                "Install"
-                            },
-                        );
-                        if report.has_critical() {
-                            dialog.set_response_appearance(
-                                "install",
-                                adw::ResponseAppearance::Destructive,
-                            );
+                        row.add_prefix(&remote_icon(
+                            &Some(ego.clone()),
+                            &extension.uuid,
+                            &extension.name,
+                        ));
+                        if let Some(url) = EgoClient::asset_url(&extension.screenshot)
+                            && let Some(image) = asset_image(&ego, &url, 220)
+                            && image.file().is_some()
+                        {
+                            let image_row = adw::ActionRow::new();
+                            image_row.add_suffix(&image);
+                            row.add_row(&image_row);
                         }
-                        let dialog_client = install_client.clone();
-                        let dialog_uuid = install_uuid.clone();
-                        let dialog_toasts = install_toasts.clone();
-                        let dialog_journal = install_journal.clone();
-                        let dialog_refresh = install_refresh.clone();
-                        dialog.connect_response(None, move |_, response| {
-                            if response != "install" {
-                                return;
-                            }
-                            match dialog_client.install_remote(&dialog_uuid) {
-                                Ok(result) => {
-                                    // GNOME Shell returns a status string; verify the
-                                    // extension actually exists before reporting success.
-                                    let installed = dialog_client
-                                        .info(&dialog_uuid)
-                                        .map(|info| !info.path.is_empty())
-                                        .unwrap_or(false);
-                                    if !installed {
-                                        dialog_toasts.add_toast(adw::Toast::new(&format!(
-                                            "Installation failed: {result}"
-                                        )));
-                                        return;
-                                    }
-                                    begin_change(
-                                        &dialog_journal,
-                                        &dialog_client,
-                                        &dialog_uuid,
-                                        ChangeKind::Install,
-                                        &dialog_toasts,
-                                    );
-                                    watch_change(
-                                        dialog_client.clone(),
-                                        dialog_journal.clone(),
-                                        dialog_uuid.clone(),
-                                        dialog_toasts.clone(),
-                                    );
-                                    dialog_refresh();
-                                    dialog_toasts.add_toast(adw::Toast::new(&format!(
-                                        "Installed {}",
-                                        dialog_uuid
-                                    )));
-                                }
-                                Err(err) => {
-                                    dialog_toasts.add_toast(adw::Toast::new(&err.to_string()))
-                                }
-                            }
-                        });
-                        dialog.present();
-                    });
-                    row.add_suffix(&install);
-                }
-                add_row(&results, &rows, &row);
-            }
-            add_row(&results, &rows, &load_more_row);
+                        if !extension.description.is_empty() {
+                            let description = gtk4::Label::builder()
+                                .label(&extension.description)
+                                .wrap(true)
+                                .xalign(0.0)
+                                .margin_top(6)
+                                .margin_bottom(6)
+                                .hexpand(true)
+                                .build();
+                            let description_row = adw::ActionRow::new();
+                            description_row.add_suffix(&description);
+                            row.add_row(&description_row);
+                        }
+                        let badge = gtk4::Label::new(Some(match compatibility {
+                            compat::Compatibility::Exact => "Compatible",
+                            compat::Compatibility::SameSeries => "Same series",
+                            compat::Compatibility::Unsupported => "Unsupported",
+                        }));
+                        row.add_suffix(&badge);
+
+                        if compatibility.is_installable()
+                            && let Some(client) = &shell
+                        {
+                            let install = gtk4::Button::with_label("Install");
+                            let install_client = client.clone();
+                            let install_uuid = extension.uuid.clone();
+                            let install_extension = extension.clone();
+                            let install_toasts = toasts.clone();
+                            let install_ego = ego.clone();
+                            let install_journal = journal.clone();
+                            let install_refresh = refresh_installed.clone();
+                            let install_version = shell_version.clone();
+                            let install_source = extension.url.clone();
+                            install.connect_clicked(move |_| {
+                                        let Some(tag) = install_extension.version_tag_for(&install_version) else {
+                                            install_toasts.add_toast(adw::Toast::new(
+                                                "No published version matches this Shell",
+                                            ));
+                                            return;
+                                        };
+                                        let url = EgoClient::download_url(&install_uuid, tag);
+                                        let bundle = match install_ego.fetch(&url) {
+                                            Ok(bundle) => bundle,
+                                            Err(err) => {
+                                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
+                                                return;
+                                            }
+                                        };
+                                        let report = match audit::audit(&bundle, &install_version) {
+                                            Ok(report) => report,
+                                            Err(err) => {
+                                                install_toasts.add_toast(adw::Toast::new(&err.to_string()));
+                                                return;
+                                            }
+                                        };
+
+                                        let status = maintenance::Maintenance::from_days(
+                                            install_ego.last_activity_days(&install_source),
+                                        );
+                                        let mut body = report.summary();
+                                        for finding in report.findings.iter().take(6) {
+                                            body.push_str(&format!(
+                                                "\n[{}] {}",
+                                                finding.severity.label(),
+                                                finding.message
+                                            ));
+                                        }
+                                        match status.warning() {
+                                            Some(warning) => {
+                                                body.push_str(&format!("\n[{}] {}", status.label(), warning))
+                                            }
+                                            None => body.push_str("\n[Maintained] No maintenance warnings."),
+                                        }
+                                        if report.has_critical() {
+                                            body.push_str(
+                                                "\n\nCritical issues found - installation is not recommended.",
+                                            );
+                                        }
+
+                                        let dialog = adw::MessageDialog::builder()
+                                            .heading("Audit before installing")
+                                            .body(&body)
+                                            .build();
+                                        dialog.add_response("cancel", "Cancel");
+                                        dialog.add_response(
+                                            "install",
+                                            if report.has_critical() {
+                                                "Install anyway"
+                                            } else {
+                                                "Install"
+                                            },
+                                        );
+                                        if report.has_critical() {
+                                            dialog.set_response_appearance(
+                                                "install",
+                                                adw::ResponseAppearance::Destructive,
+                                            );
+                                        }
+                                        let dialog_client = install_client.clone();
+                                        let dialog_uuid = install_uuid.clone();
+                                        let dialog_toasts = install_toasts.clone();
+                                        let dialog_journal = install_journal.clone();
+                                        let dialog_refresh = install_refresh.clone();
+                                        dialog.connect_response(None, move |_, response| {
+                                            if response != "install" {
+                                                return;
+                                            }
+                                            match dialog_client.install_remote(&dialog_uuid) {
+                                                Ok(result) => {
+                                                            // GNOME Shell returns a status string; verify the
+                                                            // extension actually exists before reporting success.
+                                                            let installed = dialog_client
+                                                                .info(&dialog_uuid)
+                                                                .map(|info| !info.path.is_empty())
+                                                                .unwrap_or(false);
+                                                            if !installed {
+                                                                dialog_toasts.add_toast(adw::Toast::new(&format!(
+                                                                    "Installation failed: {result}"
+                                                                )));
+                                                                return;
+                                                            }
+                                                            begin_change(
+                                                                &dialog_journal,
+                                                                &dialog_client,
+                                                                &dialog_uuid,
+                                                                ChangeKind::Install,
+                                                                &dialog_toasts,
+                                                            );
+                                                            watch_change(
+                                                                dialog_client.clone(),
+                                                                dialog_journal.clone(),
+                                                                dialog_uuid.clone(),
+                                                                dialog_toasts.clone(),
+                                                            );
+                                                            dialog_refresh();
+                                                            dialog_toasts.add_toast(adw::Toast::new(&format!(
+                                                                "Installed {}",
+                                                                dialog_uuid
+                                                            )));
+                                                }
+                                                Err(err) => {
+                                                            dialog_toasts.add_toast(adw::Toast::new(&err.to_string()))
+                                                }
+                                            }
+                                        });
+                                        dialog.present();
+                            });
+                            row.add_suffix(&install);
+                        }
+                        add_row(&results, &rows, &row);
+                    }
+                    add_row(&results, &rows, &load_more_row);
+                }),
+            );
         }
     });
 
