@@ -1,6 +1,6 @@
 [package]
 name = "gextension-manager"
-version = "0.1.7"
+version = "0.2.1"
 edition = "2024"
 description = "A native GNOME application for discovering, auditing, and managing GNOME Shell extensions"
 license = "GPL-3.0-or-later"
@@ -9,7 +9,7 @@ authors = ["arc2898"]
 
 [dependencies]
 gtk4 = { version = "0.11", features = ["v4_12"] }
-adw = { package = "libadwaita", version = "0.9", features = ["v1_4"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_4", "v1_5"] }
 glib = "0.22"
 zbus = "6"
 anyhow = "1"
