@@ -1508,7 +1508,12 @@ fn install_local_file(
                 // The files are already in place — never uninstall here,
                 // that would delete the extension we just installed.
                 if let Err(err) = client.reload(&uuid) {
-                    toasts.add_toast(adw::Toast::new(&err.to_string()));
+                    eprintln!("reload after local install failed: {err}");
+                }
+                if let Err(err) = client.set_enabled(&uuid, true) {
+                    toasts.add_toast(adw::Toast::new(&format!(
+                        "Installed, but GNOME Shell could not enable it: {err}"
+                    )));
                 }
             }
             refresh();

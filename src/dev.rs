@@ -363,11 +363,7 @@ pub fn read_bundle(data: &[u8]) -> Result<LocalBundle> {
 
 /// Install an in-memory bundle into `~/.local/share/gnome-shell/extensions/<uuid>`.
 pub fn install_bundle(bundle: &LocalBundle) -> Result<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .context("cannot determine the user data directory")?;
-    let target = data_home.join("gnome-shell/extensions").join(&bundle.uuid);
+    let target = extensions_root()?.join(&bundle.uuid);
     if target.exists() {
         std::fs::remove_dir_all(&target)
             .with_context(|| format!("cannot replace {}", target.display()))?;
@@ -380,18 +376,82 @@ pub fn install_bundle(bundle: &LocalBundle) -> Result<PathBuf> {
         std::fs::write(&destination, contents)
             .with_context(|| format!("cannot write {}", destination.display()))?;
     }
+    ensure_compiled_schemas(&target)?;
     Ok(target)
+}
+
+/// Host-visible GNOME Shell extensions directory.
+///
+/// Inside Flatpak, `XDG_DATA_HOME` points into the app's private sandbox
+/// (`~/.var/app/…/data`), so writing there makes extensions invisible to
+/// GNOME Shell. Flatpak bind-mounts `~/.local/share/gnome-shell/extensions`
+/// from the host because of our narrow filesystem permission, so that path
+/// is used whenever the app is sandboxed. `HOST_XDG_DATA_HOME` is honoured
+/// when Flatpak provides it.
+pub fn extensions_root() -> Result<PathBuf> {
+    let sandboxed = std::env::var_os("FLATPAK_ID").is_some();
+    if sandboxed {
+        if let Some(host) = std::env::var_os("HOST_XDG_DATA_HOME")
+            && !host.is_empty()
+        {
+            return Ok(PathBuf::from(host).join("gnome-shell/extensions"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return Ok(PathBuf::from(home).join(".local/share/gnome-shell/extensions"));
+        }
+    }
+    if let Some(host) = std::env::var_os("HOST_XDG_DATA_HOME")
+        && !host.is_empty()
+    {
+        return Ok(PathBuf::from(host).join("gnome-shell/extensions"));
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(data).join("gnome-shell/extensions"));
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share/gnome-shell/extensions"))
+        .context("cannot determine the user data directory")
+}
+
+/// Ensure an installed extension has a usable compiled GSettings schema.
+/// Some EGO uploads ship only `*.gschema.xml`; GNOME Shell cannot load those
+/// without `gschemas.compiled`.
+fn ensure_compiled_schemas(target: &Path) -> Result<()> {
+    let schemas = target.join("schemas");
+    if !schemas.is_dir() {
+        return Ok(());
+    }
+    if schemas.join("gschemas.compiled").is_file() {
+        return Ok(());
+    }
+    let has_xml = std::fs::read_dir(&schemas)?
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".gschema.xml")
+        });
+    if !has_xml {
+        return Ok(());
+    }
+    let status = std::process::Command::new("glib-compile-schemas")
+        .arg(&schemas)
+        .status()
+        .context("cannot run glib-compile-schemas to build the extension schema")?;
+    anyhow::ensure!(
+        status.success(),
+        "glib-compile-schemas failed for {}",
+        schemas.display()
+    );
+    Ok(())
 }
 
 /// Copy a local project into the per-user GNOME Shell extensions directory.
 /// This is the developer "install from folder" shortcut; normal installation
 /// from extensions.gnome.org goes through GNOME Shell's D-Bus API instead.
 pub fn install_local(root: &Path, uuid: &str) -> Result<PathBuf> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .context("cannot determine the user data directory")?;
-    let target = data_home.join("gnome-shell/extensions").join(uuid);
+    let target = extensions_root()?.join(uuid);
     if target.exists() {
         std::fs::remove_dir_all(&target)
             .with_context(|| format!("cannot replace {}", target.display()))?;
@@ -406,6 +466,7 @@ pub fn install_local(root: &Path, uuid: &str) -> Result<PathBuf> {
         std::fs::copy(&source, &destination)
             .with_context(|| format!("cannot copy {}", source.display()))?;
     }
+    ensure_compiled_schemas(&target)?;
     Ok(target)
 }
 
