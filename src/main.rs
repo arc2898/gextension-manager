@@ -191,47 +191,13 @@ fn build_ui(app: &adw::Application) {
     refresh.connect_clicked(move |_| refresh_handler());
     header.pack_start(&refresh);
 
+    // All preferences live in the Settings dialog — keep the menu minimal
+    // so themeing and update controls are not duplicated.
     let menu = gio::Menu::new();
-    menu.append_item(&gio::MenuItem::new(
-        Some("Check for Updates"),
-        Some("app.check-updates"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Automatic Updates"),
-        Some("app.auto-updates"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Use GTK Theme"),
-        Some("app.use-gtk-theme"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Translucent Window"),
-        Some("app.translucent"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Custom Font…"),
-        Some("app.custom-font"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Accent Colour…"),
-        Some("app.accent-color"),
-    ));
     menu.append_item(&gio::MenuItem::new(Some("Settings"), Some("app.settings")));
     menu.append_item(&gio::MenuItem::new(
         Some("Developer"),
         Some("win.developer"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Follow System Theme"),
-        Some("app.theme-system"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Force Light Theme"),
-        Some("app.theme-light"),
-    ));
-    menu.append_item(&gio::MenuItem::new(
-        Some("Force Dark Theme"),
-        Some("app.theme-dark"),
     ));
     let menu_button = gtk4::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
@@ -1131,25 +1097,37 @@ fn add_settings_action(
             safety.add(&rollback_row);
             page.add(&safety);
 
-            let apply = gtk4::Button::with_label("Apply appearance");
-            let apply_font = font_entry.clone();
-            let apply_accent = accent_entry.clone();
-            let apply_toasts = settings_toasts.clone();
-            apply.connect_clicked(move |_| {
-                theme::set_font(&apply_font.text());
-                if !theme::set_accent(&apply_accent.text()) {
-                    apply_toasts
-                        .add_toast(adw::Toast::new("Accent colour must be hex, e.g. #3584e4"));
+            let scroll = gtk4::ScrolledWindow::new();
+            scroll.set_child(Some(&page));
+            scroll.set_vexpand(true);
+            scroll.set_min_content_height(420);
+
+            let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            box_.append(&scroll);
+            let close = gtk4::Button::with_label("Close");
+            let close_dialog = dialog_clone.clone();
+            close.connect_clicked(move |_| {
+                if let Some(dialog) = close_dialog.borrow().as_ref() {
+                    dialog.close();
                 }
             });
-            let box_ = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-            box_.append(&page);
-            box_.append(&apply);
-            let dialog = adw::MessageDialog::builder().heading("Settings").build();
-            dialog.set_extra_child(Some(&box_));
-            dialog.set_transient_for(Some(&settings_window));
-            dialog.add_response("close", "Close");
-            dialog.present();
+            let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            footer.set_halign(gtk4::Align::End);
+            footer.set_margin_top(6);
+            footer.set_margin_bottom(6);
+            footer.set_margin_start(6);
+            footer.set_margin_end(6);
+            footer.append(&close);
+            box_.append(&footer);
+
+            let dialog = adw::Dialog::builder()
+                .title("Settings")
+                .child(&box_)
+                .build();
+            dialog.set_content_width(780);
+            dialog.set_content_height(620);
+            *dialog_clone.borrow_mut() = Some(dialog.clone());
+            dialog.present(Some(&settings_window));
         })
         .build()]);
 }
