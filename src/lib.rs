@@ -10,4 +10,3 @@ pub mod journal;
 pub mod maintenance;
 pub mod rollback;
 pub mod shell;
-pub mod theme;

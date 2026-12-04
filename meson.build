@@ -1,7 +1,7 @@
 project(
   'gextension-manager',
   'c',
-  version: '0.1.7',
+  version: '0.2.1',
   meson_version: '>= 1.2.0',
 )
 
@@ -25,7 +25,6 @@ gextension_manager = custom_target(
     'src/rollback.rs',
     'src/dev.rs',
     'src/fuzzy.rs',
-    'src/theme.rs',
     'src/icons.rs',
     'tests/dev_install.rs',
   ),

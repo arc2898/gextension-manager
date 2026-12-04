@@ -15,7 +15,6 @@ use gextension_manager::journal;
 use gextension_manager::maintenance;
 use gextension_manager::rollback;
 use gextension_manager::shell;
-use gextension_manager::theme;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +45,6 @@ fn build_ui(app: &adw::Application) {
     let toasts = adw::ToastOverlay::new();
     let journal = Rc::new(RefCell::new(Journal::load().unwrap_or_default()));
     let auto_update = Rc::new(Cell::new(true));
-    let translucent = Rc::new(Cell::new(false));
     let shell = ShellClient::connect().ok().map(Rc::new);
     let ego = EgoClient::new().ok().map(Rc::new);
     let shell_version = shell
@@ -1018,45 +1016,6 @@ fn add_settings_action(
             scheme_row.add_suffix(&scheme_box);
             appearance.add(&scheme_row);
 
-            let theme_row = adw::ActionRow::builder()
-                .title("GTK theme")
-                .subtitle("Load the current GTK 4 theme stylesheet")
-                .build();
-            let theme_button = gtk4::Button::with_label("Apply");
-            let theme_toasts = settings_toasts.clone();
-            theme_button.connect_clicked(move |_| match theme::apply_user_theme() {
-                Some(name) => {
-                    theme_toasts.add_toast(adw::Toast::new(&format!("Using GTK theme: {name}")))
-                }
-                None => theme_toasts.add_toast(adw::Toast::new("No GTK 4 theme stylesheet found")),
-            });
-            theme_row.add_suffix(&theme_button);
-            appearance.add(&theme_row);
-
-            let font_row = adw::ActionRow::builder().title("Font").build();
-            let font_entry = gtk4::Entry::builder()
-                .placeholder_text("Cantarell 11")
-                .build();
-            font_row.add_suffix(&font_entry);
-            appearance.add(&font_row);
-
-            let accent_row = adw::ActionRow::builder().title("Accent colour").build();
-            let accent_entry = gtk4::Entry::builder().placeholder_text("#3584e4").build();
-            accent_row.add_suffix(&accent_entry);
-            appearance.add(&accent_row);
-
-            let transparency = adw::SwitchRow::builder()
-                .title("Translucent window")
-                .subtitle("Semi-transparent window background")
-                .active(transparency_flag.get())
-                .build();
-            let transparency_window = settings_window.clone();
-            let transparency_flag = transparency_flag.clone();
-            transparency.connect_active_notify(move |row| {
-                transparency_flag.set(row.is_active());
-                theme::set_translucent(&transparency_window, row.is_active());
-            });
-            appearance.add(&transparency);
             page.add(&appearance);
 
             let updates = adw::PreferencesGroup::builder().title("Updates").build();
@@ -1679,98 +1638,6 @@ fn placeholder_page(icon: &str, title: &str, description: &str) -> adw::StatusPa
         .title(title)
         .description(description)
         .build()
-}
-
-/// libadwaita follows the user's GTK theme by default; these actions let the
-/// user override it without the app hardcoding any colours of its own.
-fn add_theme_actions(
-    app: &adw::Application,
-    window: &adw::ApplicationWindow,
-    toasts: &adw::ToastOverlay,
-    translucent: &Rc<Cell<bool>>,
-) {
-    let gtk_theme_toasts = toasts.clone();
-    let accent_toasts = toasts.clone();
-    let theme_window = window.clone();
-    let transparency_flag = translucent.clone();
-    app.add_action_entries([
-        gio::ActionEntry::builder("use-gtk-theme")
-            .activate(move |_, _, _| match theme::apply_user_theme() {
-                Some(name) => {
-                    gtk_theme_toasts.add_toast(adw::Toast::new(&format!("Using GTK theme: {name}")))
-                }
-                None => gtk_theme_toasts.add_toast(adw::Toast::new(
-                    "No GTK 4 theme stylesheet found for the current theme",
-                )),
-            })
-            .build(),
-        gio::ActionEntry::builder("theme-system")
-            .activate(|_, _, _| {
-                adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default)
-            })
-            .build(),
-        gio::ActionEntry::builder("theme-light")
-            .activate(|_, _, _| {
-                adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight)
-            })
-            .build(),
-        gio::ActionEntry::builder("theme-dark")
-            .activate(|_, _, _| {
-                adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)
-            })
-            .build(),
-        gio::ActionEntry::builder("custom-font")
-            .activate(|_, _, _| {
-                let entry = gtk4::Entry::builder()
-                    .placeholder_text("Cantarell 11")
-                    .build();
-                let dialog = adw::MessageDialog::builder()
-                    .heading("Custom font")
-                    .body("Font family with an optional point size, for example: Inter 12")
-                    .build();
-                dialog.set_extra_child(Some(&entry));
-                dialog.add_response("cancel", "Cancel");
-                dialog.add_response("apply", "Apply");
-                let font_entry = entry.clone();
-                dialog.connect_response(None, move |_, response| {
-                    if response == "apply" {
-                        theme::set_font(&font_entry.text());
-                    }
-                });
-                dialog.present();
-            })
-            .build(),
-        gio::ActionEntry::builder("accent-color")
-            .activate(move |_, _, _| {
-                let entry = gtk4::Entry::builder().placeholder_text("#3584e4").build();
-                let dialog = adw::MessageDialog::builder()
-                    .heading("Accent colour")
-                    .body("Enter a hex colour such as #3584e4")
-                    .build();
-                dialog.set_extra_child(Some(&entry));
-                dialog.add_response("cancel", "Cancel");
-                dialog.add_response("apply", "Apply");
-                let color_entry = entry.clone();
-                let color_toasts = accent_toasts.clone();
-                dialog.connect_response(None, move |_, response| {
-                    if response == "apply" && !theme::set_accent(&color_entry.text()) {
-                        color_toasts.add_toast(adw::Toast::new("Use a hex colour like #3584e4"));
-                    }
-                });
-                dialog.present();
-            })
-            .build(),
-    ]);
-
-    let action = gio::SimpleAction::new_stateful("translucent", None, &false.to_variant());
-    let flag = transparency_flag.clone();
-    action.connect_activate(move |action, _| {
-        let next = !flag.get();
-        flag.set(next);
-        theme::set_translucent(&theme_window, next);
-        action.set_state(&next.to_variant());
-    });
-    app.add_action(&action);
 }
 
 #[cfg(test)]
